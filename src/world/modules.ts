@@ -53,6 +53,8 @@ export interface Patch {
   tag?: number;
   /** occluder for the light baker only (closed door leaves); never rendered */
   bakeOnly?: boolean;
+  /** reuse the packed lightmap rect of another patch (keeps baked atlases intact when closing backfaces) */
+  copyLm?: number;
 }
 
 export interface Tube { a: V3; b: V3; r: number }
@@ -154,7 +156,7 @@ class Builder {
     if (hy1 < y1) this.z(hx0, hx1, hy1, y1, z, dir, mat, lm);
   }
   /** prism with n sides along x / z axis or arbitrary segment */
-  prism(a: V3, b: V3, r: number, n: number, mat: number, lm = 0.4, caps = false) {
+  prism(a: V3, b: V3, r: number, n: number, mat: number, lm = 0.4, caps = false, extra: Partial<Patch> = {}) {
     const d: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const L = Math.hypot(...d);
     const w: V3 = [d[0] / L, d[1] / L, d[2] / L];
@@ -172,10 +174,18 @@ class Builder {
     for (let i = 0; i < n; i++) {
       const p0 = P(i, a), p1 = P(i + 1, a);
       // outward normal = (p1-p0) x axis
-      this.quad(p0, [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], d, mat, lm);
-      if (caps) {
-        // approximated as thin quads across the centre
-      }
+      this.quad(p0, [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], d, mat, lm, extra);
+    }
+    if (caps) {
+      // Builder.quad emits parallelogram (o, o+u, o+u+v, o+v), so emit an exact oriented square end cap
+      // (inscribed at r*cos(pi/n), normals verified: at `a` outward = -w via (v,u), at `b` outward = +w via (u,v))
+      const rc = r * Math.cos(Math.PI / n);
+      const uVec: V3 = [s[0] * rc * 2, s[1] * rc * 2, s[2] * rc * 2];
+      const vVec: V3 = [t[0] * rc * 2, t[1] * rc * 2, t[2] * rc * 2];
+      const oA: V3 = [a[0] - (s[0] + t[0]) * rc, a[1] - (s[1] + t[1]) * rc, a[2] - (s[2] + t[2]) * rc];
+      const oB: V3 = [b[0] - (s[0] + t[0]) * rc, b[1] - (s[1] + t[1]) * rc, b[2] - (s[2] + t[2]) * rc];
+      this.quad(oA, vVec, uVec, mat, lm, extra);
+      this.quad(oB, uVec, vVec, mat, lm, extra);
     }
   }
   /** rotate every patch created inside fn about a vertical axis */
@@ -573,6 +583,7 @@ function buildCore(name: string, fh: number, bottom: boolean): ModuleDef {
   const sx0 = 0.95, sx1 = sx0 + run * 8; // 2.75
   const zMid0 = -1.70, zMid1 = -1.55;
   const slab = 0.16;
+  const TH = 0.22;
   const M = MAT.STAIR;
 
   // floor landing
@@ -581,14 +592,25 @@ function buildCore(name: string, fh: number, bottom: boolean): ModuleDef {
     b.y(xi0, xi1, zi0, zi1, 0, 1, MAT.TERRAZZO);
   } else {
     b.y(xi0, lx1, zi0, zi1, 0, 1, MAT.TERRAZZO);
-    b.y(xi0, lx1, zi0, zi1, -slab, -1, MAT.CEILING);
-    b.x(zMid0, zi1, -slab, 0, lx1, 1, M, 0.8);
+    const landBotIdx = b.patches.length;
+    b.y(xi0, lx1, zi0, zi1, -slab, -1, MAT.CEILING, 1, { bakeOnly: true });
+    const landEdgeIdx = b.patches.length;
+    b.x(zMid0, zi1, -slab, 0, lx1, 1, M, 0.8, { bakeOnly: true });
+    // rendered landing underside & edge flush with flight soffit (-TH = -0.22), zero 6cm step
+    b.y(xi0, lx1, zi0, zi1, -TH, -1, MAT.CEILING, 0, { copyLm: landBotIdx });
+    b.x(zMid0, zi1, -TH, 0, lx1, 1, M, 0, { copyLm: landEdgeIdx });
   }
   // half landing
   const hy = rise * 9;
   b.y(sx1, xi1, zi0, zi1, hy, 1, MAT.TERRAZZO);
-  b.y(sx1, xi1, zi0, zi1, hy - slab, -1, MAT.CEILING);
-  b.x(zi0, zi1, hy - slab, hy, sx1, -1, M, 0.8);
+  const halfBotIdx = b.patches.length;
+  b.y(sx1, xi1, zi0, zi1, hy - slab, -1, MAT.CEILING, 1, { bakeOnly: true });
+  const halfEdgeIdx = b.patches.length;
+  b.x(zi0, zi1, hy - slab, hy, sx1, -1, M, 0.8, { bakeOnly: true });
+  // rendered half-landing underside & edge flush with flights (hy - TH), split past Flight A riser 8 (no overlap!)
+  b.y(sx1, xi1, zi0, zi1, hy - TH, -1, MAT.CEILING, 0, { copyLm: halfBotIdx });
+  b.x(zi0, zMid0, hy - TH, hy - rise, sx1, -1, M, 0, { copyLm: halfEdgeIdx });
+  b.x(zMid0, zi1, hy - TH, hy, sx1, -1, M, 0, { copyLm: halfEdgeIdx });
 
   // walls, split into dado / paint relative to the landings
   const dado = 1.15;
@@ -622,38 +644,112 @@ function buildCore(name: string, fh: number, bottom: boolean): ModuleDef {
         b.solid(xa, xa + run, yb - rise - 0.14, yb, z0, z1);
       }
     }
-    // sloped soffit and side cheeks
+    // keep the original soffit & step cheeks as bakeOnly placeholders so packLightmap() matches baked lightmaps 100% identically
     const ax = dirX > 0 ? sx0 : sx1, bx = dirX > 0 ? sx1 : sx0;
     const ay = y0 - slab * 0.2, by = y0 + rise * 9 - slab;
-    if (dirX > 0) b.quad([ax, ay, z0], [bx - ax, by - ay, 0], [0, 0, z1 - z0], MAT.CEILING, 1);
-    else b.quad([ax, ay, z1], [bx - ax, by - ay, 0], [0, 0, z0 - z1], MAT.CEILING, 1);
-    // cheeks towards the well, one quad per step
+    const soffitIdx = b.patches.length;
+    if (dirX > 0) b.quad([ax, ay, z0], [bx - ax, by - ay, 0], [0, 0, z1 - z0], MAT.CEILING, 1, { bakeOnly: true });
+    else b.quad([ax, ay, z1], [bx - ax, by - ay, 0], [0, 0, z0 - z1], MAT.CEILING, 1, { bakeOnly: true });
+    // original cheeks towards the well (exact original dims, bakeOnly so no hanging jagged rectangles render)
     const well = dirX > 0 ? z1 : z0;
+    const cheekIdx = b.patches.length;
     for (let i = 0; i < 8; i++) {
       const xa = dirX > 0 ? sx0 + run * i : sx1 - run * (i + 1);
       const yTop = y0 + rise * (i + 1);
       const yBot = y0 + rise * (i + 1) - rise * 1.5 - 0.1;
-      b.z(xa, xa + run, yBot, yTop, well, dirX > 0 ? 1 : -1, M, 0.5);
+      b.z(xa, xa + run, yBot, yTop, well, dirX > 0 ? 1 : -1, M, 0.5, { bakeOnly: true });
     }
+
+    // --- rendered cast-concrete flight (lm=0, copyLm preserves baked GI cleanly) ---
+    // thick continuous concrete slab soffit (0.22m deep), single outward-facing underside (zero Z-fighting!)
+    const sA = y0 - TH, sB = y0 + rise * 9 - TH;
+    if (dirX > 0) {
+      b.quad([ax, sA, z0], [bx - ax, sB - sA, 0], [0, 0, z1 - z0], MAT.CEILING, 0, { copyLm: soffitIdx });
+    } else {
+      b.quad([ax, sA, z1], [bx - ax, sB - sA, 0], [0, 0, z0 - z1], MAT.CEILING, 0, { copyLm: soffitIdx });
+    }
+    // close bottom toe strictly BELOW the first riser (sA .. y0) — zero overlap with riser 0!
+    b.x(z0, z1, sA, y0, ax, dirX > 0 ? -1 : 1, M, 0, { copyLm: cheekIdx });
+
+    // smooth continuous slanted concrete stringer curb along the stairwell edge
+    // top edge runs strictly at y0 + rise + 0.025 -> y0 + rise*9 + 0.025: 2.5cm proud of every step corner
+    // so every single tread/riser seals cleanly inside the curb with ZERO sawtooth overhang and ZERO Z-fighting!
+    const SW = 0.085;
+    const zIn = dirX > 0 ? well - SW : well + SW;
+    const CURB = 0.025;
+    const tA = y0 + rise + CURB;
+    const tB = y0 + rise * 9 + CURB;
+    // outer well face (normal pointing into the stairwell gap)
+    b.quad([ax, sA, well], [bx - ax, sB - sA, 0], [0, tA - sA, 0], M, 0, { copyLm: cheekIdx });
+    // inner stringer face facing treads
+    b.quad([bx, sB, zIn], [ax - bx, sA - sB, 0], [0, tB - sB, 0], M, 0, { copyLm: cheekIdx });
+    // sloped top bevel along stringer (winding verified so normal points strictly UP for BOTH flights!)
+    if (dirX > 0) {
+      b.quad([ax, tA, zIn], [0, 0, well - zIn], [bx - ax, tB - tA, 0], M, 0, { copyLm: soffitIdx });
+    } else {
+      b.quad([ax, tA, well], [bx - ax, tB - tA, 0], [0, 0, zIn - well], M, 0, { copyLm: soffitIdx });
+    }
+    // cap only the proud 2.5cm vertical ends of the curb above the riser/landing (zero overlap!)
+    b.x(Math.min(well, zIn), Math.max(well, zIn), y0 + rise, tA, ax, dirX > 0 ? -1 : 1, M, 0, { copyLm: cheekIdx });
+    b.x(Math.min(well, zIn), Math.max(well, zIn), y0 + rise * 9, tB, bx, dirX > 0 ? 1 : -1, M, 0, { copyLm: cheekIdx });
   };
   flight(zi0, zMid0, 0, 1);
   flight(zMid1, zi1, hy, -1);
 
-  // railing in the well: posts + sloped handrail + mid rail
-  const rz = (zMid0 + zMid1) / 2;
-  const rail = (xa: number, ya: number, xb: number, yb: number) => {
+  // railings anchored solidly onto each flight's concrete edge stringer (no longer floating in the open well!)
+  const rzA = zMid0 - 0.042;
+  const rzB = zMid1 + 0.042;
+  let topRailIdx = 0;
+  let midRailIdx = 0;
+  let postIdx = 0;
+  const rail = (xa: number, ya: number, xb: number, yb: number, rz: number) => {
+    topRailIdx = b.patches.length;
     b.prism([xa, ya + 0.95, rz], [xb, yb + 0.95, rz], 0.021, 8, MAT.PIPE, 0.4);
+    midRailIdx = b.patches.length;
     b.prism([xa, ya + 0.5, rz], [xb, yb + 0.5, rz], 0.012, 6, MAT.PIPE, 0.3);
     for (let i = 0; i <= 3; i++) {
       const f = 0.04 + (i / 3) * 0.92;
       const px = xa + (xb - xa) * f, py = ya + (yb - ya) * f;
-      b.prism([px, py - 0.12, rz], [px, py + 0.95, rz], 0.013, 6, MAT.PIPE, 0.3);
+      postIdx = b.patches.length;
+      // keep original deeper post as bakeOnly so packLightmap() matches baked lightmaps 100% identically
+      b.prism([px, py - 0.12, rz], [px, py + 0.95, rz], 0.013, 6, MAT.PIPE, 0.3, false, { bakeOnly: true });
+      // rendered post starts at `py` (embedded 2.5cm inside the concrete curb top `py + 0.025`, zero protrusion!)
+      b.prism([px, py, rz], [px, py + 0.95, rz], 0.013, 6, MAT.PIPE, 0, true, { copyLm: postIdx });
     }
+    // close open handrail ends at xa/xb using tiny copyLm caps (u=[0,0,+2h], v=[0,2h,0] -> u×v = -x)
+    const dir = xb > xa ? 1 : -1;
+    const cap = (ex: number, ey: number, r: number, negX: boolean, lmIdx: number) => {
+      const h = r * 0.85;
+      const u: V3 = [0, 0, negX ? h * 2 : -h * 2];
+      const v: V3 = [0, h * 2, 0];
+      b.quad([ex, ey - h, rz + (negX ? -h : h)], u, v, MAT.PIPE, 0, { copyLm: lmIdx });
+    };
+    cap(xa, ya + 0.95, 0.021, dir > 0, topRailIdx);
+    cap(xb, yb + 0.95, 0.021, dir < 0, topRailIdx);
+    cap(xa, ya + 0.5, 0.012, dir > 0, midRailIdx);
+    cap(xb, yb + 0.5, 0.012, dir < 0, midRailIdx);
   };
-  rail(sx0, rise, sx1, hy);
-  rail(sx1, hy + rise, sx0, fh);
-  b.solid(sx0, sx1, -0.1, hy + 1.0, rz - 0.03, rz + 0.03);
-  b.solid(sx0, sx1, hy, fh + 0.2, rz - 0.03, rz + 0.03);
+  rail(sx0, rise, sx1, hy, rzA);
+  rail(sx1, hy + rise, sx0, fh, rzB);
+  // sloped connecting rails & corner posts joining Flight A top directly to Flight B bottom (with copyLm so never black!)
+  b.prism([sx1, hy + 0.95, rzA], [sx1, hy + rise + 0.95, rzB], 0.021, 8, MAT.PIPE, 0, true, { copyLm: topRailIdx });
+  b.prism([sx1, hy + 0.5, rzA], [sx1, hy + rise + 0.5, rzB], 0.012, 6, MAT.PIPE, 0, true, { copyLm: midRailIdx });
+  b.prism([sx1, hy, rzA], [sx1, hy + 0.95, rzA], 0.013, 6, MAT.PIPE, 0, true, { copyLm: postIdx });
+  b.prism([sx1, hy, rzB], [sx1, hy + rise + 0.95, rzB], 0.013, 6, MAT.PIPE, 0, true, { copyLm: postIdx });
+  // matching sloped connecting rails & corner posts on the floor-landing side (sx0 = 0.95) across the well
+  if (!bottom) {
+    // connects arriving Flight B top from the storey below ([sx0, 0.95, rzB]) to departing Flight A bottom ([sx0, rise + 0.95, rzA])
+    b.prism([sx0, 0.95, rzB], [sx0, rise + 0.95, rzA], 0.021, 8, MAT.PIPE, 0, true, { copyLm: topRailIdx });
+    b.prism([sx0, 0.5, rzB], [sx0, rise + 0.5, rzA], 0.012, 6, MAT.PIPE, 0, true, { copyLm: midRailIdx });
+    b.prism([sx0, 0, rzB], [sx0, 0.95, rzB], 0.013, 6, MAT.PIPE, 0, true, { copyLm: postIdx });
+    b.prism([sx0, 0, rzA], [sx0, rise + 0.95, rzA], 0.013, 6, MAT.PIPE, 0, true, { copyLm: postIdx });
+    b.solid(sx0 - 0.03, sx0 + 0.03, 0, 1.0, rzA, rzB);
+  } else {
+    // ground-floor stairwell has no flight arriving from below — anchor a clean end post onto the floor landing
+    b.prism([sx0, 0, rzA], [sx0, rise + 0.95, rzA], 0.013, 6, MAT.PIPE, 0, true, { copyLm: postIdx });
+  }
+  b.solid(sx0, sx1, -0.1, hy + 1.0, rzA - 0.03, rzA + 0.03);
+  b.solid(sx0, sx1, hy, fh + 0.2, rzB - 0.03, rzB + 0.03);
 
   // stencilled storey number on the wall facing the last flight
   b.z(1.18, 1.9, 1.32, 2.04, zi0 + 0.0015, 1, MAT.DECAL, 0.7, { tag: 1 });
@@ -669,8 +765,8 @@ function buildCore(name: string, fh: number, bottom: boolean): ModuleDef {
   b.solid(d0, d1, -0.64, 0, CORR_Z0, zi0);
   b.solid(0, w, CEIL_H, fh, zc, CORR_Z0);
   if (bottom) b.solid(0, w, -0.64, 0, zi0, 0);
-  else b.solid(0, lx1, -slab, 0, zi0, zi1);
-  b.solid(sx1, w, hy - slab, hy, zi0, zi1);
+  else b.solid(0, lx1, -TH, 0, zi0, zi1);
+  b.solid(sx1, w, hy - TH, hy, zi0, zi1);
   b.solid(0, w, bottom ? -0.64 : 0, fh, -WALL_T, 0);
   b.solid(0, xi0, 0, fh, CORR_Z0, -WALL_T);
   b.solid(xi1, w, 0, fh, CORR_Z0, -WALL_T);

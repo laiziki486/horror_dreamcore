@@ -12,11 +12,11 @@ import { Props } from './props';
 export type MState = 'wander' | 'listen' | 'alert' | 'chase' | 'search' | 'investigate' | 'agony' | 'held' | 'air' | 'down' | 'rise' | 'scare' | 'script' | 'dead';
 
 /** hearing radius per gait, metres of walking distance */
-export const HEAR = { still: 0, crouch: 2.5, walk: 8, run: 20 } as const;
+export const HEAR = { still: 0, crouch: 1.5, walk: 8, run: 20 } as const;
 export const SPEED = { wander: 1.15, investigate: 2.1, chase: 4.7 };
 /** on the outside of the building it is far quicker than on the stairs */
 const CRAWL = { wander: 2.6, investigate: 5, chase: 8.2 };
-const LOSE_AFTER = 3, AGONY = 5;
+const LOSE_AFTER = 3, AGONY = 5, LINGER_MAX = 30;
 export const BUZZ_RANGE = 20;
 
 export interface MonsterHooks {
@@ -24,6 +24,10 @@ export interface MonsterHooks {
   caught(): void;
   died(): void;
   collect(x: number, y: number, z: number, out: Solid[]): void;
+  /** hard mode: monster reached a compromised hiding wardrobe */
+  yank?(): void;
+  /** hard mode: monster arrived at the wardrobe the player hid in (`seen` = saw them enter) */
+  wardrobeArrive?(seen: boolean): void;
 }
 
 const v0 = new THREE.Vector3();
@@ -52,6 +56,24 @@ export class Monster {
   private must: THREE.Vector3 | null = null;
   /** set by the story: a loud place everybody can hear */
   lure: THREE.Vector3 | null = null;
+  /** hard mode: sound propagates vertically through floors at half range (sneaking never goes upward) */
+  vertical = false;
+  /** whether the player is currently hidden inside a wardrobe */
+  playerHidden = false;
+  /** hard mode: front of a wardrobe the monster saw the player enter */
+  yankTarget: THREE.Vector3 | null = null;
+  /** hard mode: wardrobe check target (whether seen entering or hiding early while chased) */
+  wardrobeCheck: { front: THREE.Vector3; seen: boolean } | null = null;
+  /** true when jogging (not panicking) to check a tossed item within 20m */
+  private trot = false;
+  /** face the wardrobe while waiting for the hard-mode rhythm check */
+  private stareAt: THREE.Vector3 | null = null;
+  /** tracks time spent lingering around a sound source (capped at 30s, then departs far away) */
+  private lingerAt: THREE.Vector3 | null = null;
+  private lingerT = 0;
+  private departing = false;
+  /** whether the 8th-floor stair gate is currently shut */
+  gateClosed: () => boolean = () => true;
 
   constructor(uniforms: Record<string, THREE.IUniform>, private nav: Nav, private doors: Doors, private props: Props, private hooks: MonsterHooks) {
     this.body = new Creature(uniforms);
@@ -66,16 +88,21 @@ export class Monster {
   get center() { return this.rb ? new THREE.Vector3().copy(this.rb.translation() as THREE.Vector3) : this.wall ? new THREE.Vector3(this.pos.x, this.pos.y, this.pos.z + this.wall * 0.8) : new THREE.Vector3(this.pos.x, this.pos.y + 1, this.pos.z); }
   get rigid() { return this.rb; }
 
-  /** one creature per run; it starts in a corridor well away from the stairs */
+  /** one creature per run; starts strictly on fuse floors (2F..8F, never on locked 9F+) */
   spawn(rand: () => number) {
     this.remove();
-    const rows = [-2, -1, 1, 2], row = rows[Math.floor(rand() * rows.length)], bay = PLACES.core + (rand() < 0.5 ? -1 : 1) * (6 + Math.floor(rand() * 4));
-    this.body.place(this.nav.corridorSpot(row, Math.max(1, Math.min(BAYS.length - 2, bay))), Math.PI / 2);
+    // fuse floors: row -4 (2F) .. row 2 (8F); never exceed gateRow (row 2 = 8F)
+    const rows = [-4, -3, -2, -1, 0, 1, 2];
+    const row = rows[Math.floor(rand() * rows.length)];
+    const minOff = row === 0 ? 6 : 5;
+    const off = minOff + Math.floor(rand() * 7);
+    const bay = Math.max(1, Math.min(BAYS.length - 2, PLACES.core + (rand() < 0.5 ? -1 : 1) * off));
+    this.body.place(this.nav.corridorSpot(row, bay), Math.PI / 2);
     this.body.root.visible = true;
     this.set('wander');
     this.path = [];
   }
-  private loose() { if (this.rb) { this.props.removeBody(this.rb); this.rb = null; this.props.extra = null; } this.props.creatureShadow(null); this.wall = 0; this.body.climb = null; this.body.free = null; this.path = []; this.lure = null; this.must = null; }
+  private loose() { if (this.rb) { this.props.removeBody(this.rb); this.rb = null; this.props.extra = null; } this.props.creatureShadow(null); this.wall = 0; this.body.climb = null; this.body.free = null; this.path = []; this.lure = null; this.must = null; this.yankTarget = null; this.wardrobeCheck = null; this.trot = false; this.stareAt = null; this.lingerAt = null; this.lingerT = 0; this.departing = false; }
   remove() { this.loose(); this.state = 'dead'; this.body.root.visible = false; this.sinceHeard = 99; }
   /** hand the body over to a cutscene */
   script(): Creature { this.loose(); this.body.root.visible = true; this.set('script'); return this.body; }
@@ -97,24 +124,37 @@ export class Monster {
   }
 
   /* ---------------------------------------------------------------- senses */
-  /** walking distance the sound has to travel; closed doors and gates stop it entirely */
-  private soundDistance(p: THREE.Vector3, max: number): number {
-    const d = this.pos.distanceTo(p);
-    if (d > max) return Infinity;
-    if (this.nav.direct(this.pos, p, this.wall)) return d;
-    const r = this.nav.path(this.pos, p, max + 4, this.wall);
-    return r ? r.len : Infinity;
+  /** walking distance the sound has to travel; in hard mode sound also propagates vertically at 1/2 distance (crouch never travels up) */
+  private soundDistance(p: THREE.Vector3, max: number, isCrouch = false): number {
+    const d3 = this.pos.distanceTo(p);
+    let best = Infinity;
+    if (d3 <= max) {
+      if (this.nav.direct(this.pos, p, this.wall)) best = d3;
+      else {
+        const r = this.nav.path(this.pos, p, max + 4, this.wall);
+        if (r) best = r.len;
+      }
+    }
+    if (this.vertical && Math.abs(p.y - this.pos.y) >= 1.6) {
+      // sneaking never propagates upward to upper floors
+      if (!(isCrouch && this.pos.y > p.y + 1.4)) {
+        const eff = d3 * 2; // attenuated to 1/2 effective range
+        if (eff <= max && eff < best) best = eff;
+      }
+    }
+    return best;
   }
   private get deaf() { return ['held', 'air', 'down', 'rise', 'scare', 'script', 'agony', 'dead'].includes(this.state); }
   /** called every frame with the noise the player makes (0 when standing still) */
-  hear(p: THREE.Vector3, radius: number, dt: number) {
+  hear(p: THREE.Vector3, radius: number, dt: number, isCrouch = false) {
     this.sinceHeard += dt; this.audible = false;
-    if (radius <= 0 || this.deaf) return;
+    if (radius <= 0 || this.deaf || this.playerHidden) return;
     this.hearT -= dt;
     if (this.hearT > 0 && this.wasAudible) this.audible = true;
-    else if (this.hearT <= 0) { this.hearT = 0.12; this.audible = this.wasAudible = this.soundDistance(p, radius) <= radius; }
+    else if (this.hearT <= 0) { this.hearT = 0.12; this.audible = this.wasAudible = this.soundDistance(p, radius, isCrouch) <= radius; }
     if (!this.audible) return;
-    this.heardAt.copy(p); this.sinceHeard = 0;
+    this.heardAt.copy(p); this.sinceHeard = 0; this.departing = false;
+    if (!this.lingerAt || this.lingerAt.distanceTo(p) > 10) { this.lingerAt = p.clone(); this.lingerT = 0; }
     if (this.state === 'wander' || this.state === 'listen' || this.state === 'investigate') this.set('alert');
     else if (this.state === 'search') this.set('chase');
   }
@@ -124,22 +164,113 @@ export class Monster {
     if (this.state !== 'wander' && this.state !== 'listen') return;
     if (this.soundDistance(p, radius) > radius) return;
     const r = this.nav.path(this.pos, p, 260, this.wall); if (!r) return;
+    this.lingerAt = p.clone(); this.lingerT = 0; this.departing = false; this.trot = false;
+    this.path = r.pts; this.set('investigate');
+  }
+  /** thrown item landing within 20m: monster jogs calmly to check without alerting/panicking */
+  investigateThrow(p: THREE.Vector3, radius = 20) {
+    if (!this.alive || !['wander', 'listen', 'investigate', 'search'].includes(this.state)) return;
+    if (this.soundDistance(p, radius) > radius) return;
+    const r = this.nav.path(this.pos, p, 260, this.wall); if (!r) return;
+    this.lingerAt = p.clone(); this.lingerT = 0; this.departing = false; this.trot = true;
     this.path = r.pts; this.set('investigate');
   }
   /** a door went to pieces: it knows exactly where, however far away it is */
   lockOn(p: THREE.Vector3) {
     if (!this.alive || this.state === 'scare' || this.state === 'script') return;
     this.must = p.clone(); this.heardAt.copy(p); this.sinceHeard = 0;
+    this.lingerAt = p.clone(); this.lingerT = 0; this.departing = false; this.trot = false;
     if (!this.deaf && this.state !== 'chase' && this.state !== 'alert') this.set('alert');
+  }
+  /**
+   * player climbed into a hiding wardrobe.
+   * - normal/easy: loses track immediately (safe hide).
+   * - hard: monster NEVER immediately drops aggro; it runs to the sound spot / wardrobe front to check.
+   *   - if player hid in sight (`seen`), monster yanks them straight out on arrival.
+   *   - if player hid early, monster pauses 10s in front of the wardrobe for the breath-holding rhythm check.
+   */
+  onPlayerHide(front: THREE.Vector3, hard: boolean): boolean {
+    const dist = this.pos.distanceTo(front);
+    const sameFloor = Math.abs(this.pos.y - front.y) < 1.8;
+    const hasLOS = this.nav.direct(this.pos, front, this.wall);
+    const seen = hard && sameFloor && hasLOS && (
+      ((this.state === 'chase' || this.state === 'alert') && dist < 9.5) ||
+      dist < 4.5
+    );
+    this.playerHidden = true;
+    this.audible = false; this.wasAudible = false; this.stareAt = null;
+    if (hard && (seen || this.state === 'chase' || this.state === 'alert' || this.state === 'search' || (sameFloor && dist < 24))) {
+      this.wardrobeCheck = { front: front.clone(), seen };
+      this.yankTarget = seen ? front.clone() : null;
+      this.must = front.clone();
+      this.heardAt.copy(front);
+      this.sinceHeard = 0;
+      this.departing = false;
+      this.trot = false;
+      if (!this.deaf && this.state !== 'chase') this.set('chase');
+      return seen;
+    }
+    // normal/easy or far away: monster does NOT know player is inside
+    this.yankTarget = null;
+    this.wardrobeCheck = null;
+    if (this.state === 'chase' || this.state === 'alert') {
+      this.must = null;
+      this.sinceHeard = 99;
+      this.lingerAt = front.clone();
+      this.set('search');
+    }
+    return false;
+  }
+  /** called by Game when player clears the 10s hard-mode rhythm check inside the wardrobe */
+  wardrobeCleared(front: THREE.Vector3) {
+    this.wardrobeCheck = null; this.yankTarget = null; this.stareAt = null; this.must = null;
+    this.departFrom(front);
+  }
+  /** hold the monster right outside the wardrobe for the 10s breath-hold rhythm game */
+  holdAtWardrobe(target: THREE.Vector3) {
+    this.path = []; this.wardrobeCheck = null; this.yankTarget = null; this.must = null;
+    this.stareAt = target.clone(); this.quiet = 11.5;
+    this.set('listen');
+  }
+  onPlayerUnhide() { this.playerHidden = false; this.yankTarget = null; this.wardrobeCheck = null; this.stareAt = null; }
+  /** loud story event (cable car siren): reliably summon the monster so it arrives quickly */
+  summon(to: THREE.Vector3) {
+    if (!this.alive || this.state === 'scare' || this.state === 'script') return;
+    this.lure = to.clone(); this.lingerAt = null; this.lingerT = 0; this.departing = false;
+    // if stranded very far away on the huge building, relocate it closer to the upper stairwell so it arrives on time
+    if (this.pos.distanceTo(to) > 85) {
+      const startRow = Math.max(PLACES.gateRow + 1, 10 + Math.floor(Math.random() * 5));
+      const off = (Math.random() < 0.5 ? -1 : 1) * (2 + Math.floor(Math.random() * 3));
+      const bay = Math.max(1, Math.min(BAYS.length - 2, PLACES.core + off));
+      this.body.place(this.nav.corridorSpot(startRow, bay), Math.PI / 2);
+      this.wall = 0; this.body.climb = null;
+    }
+    const r = this.nav.path(this.pos, to, 420, this.wall);
+    this.path = r ? r.pts : [];
+    if (!this.deaf && !this.hunting) this.set('investigate');
+  }
+  /** force the monster to leave a sound spot far behind after lingering 30 seconds */
+  private departFrom(at: THREE.Vector3) {
+    this.lingerAt = null; this.lingerT = 0; this.must = null; this.lure = null; this.departing = true;
+    const locked = this.gateClosed();
+    const goal = this.nav.scout(this.pos, 65, (x, y, _z, kind, d) => {
+      if (locked && !this.vertical && rowAt(y + 0.2) > PLACES.gateRow) return -1e6;
+      if (d < 14) return -20;
+      const far = Math.hypot(x - at.x, (y - at.y) * 2.2);
+      return far * 2.0 + (kind === 'c' ? 6 : 0) + Math.random() * 10;
+    }, this.wall);
+    if (goal) this.go(goal, 400);
+    else this.path = [];
+    this.set('wander');
   }
   /** the alarm: five seconds in which it can do nothing but hold its head */
   buzz(from: THREE.Vector3): boolean {
     if (!this.alive || ['held', 'air', 'scare', 'script'].includes(this.state) || this.center.distanceTo(from) > BUZZ_RANGE) return false;
-    this.path = []; this.set('agony'); return true;
+    this.path = []; this.yankTarget = null; this.set('agony'); return true;
   }
 
   /* ---------------------------------------------------------------- locomotion */
-  private go(to: THREE.Vector3): boolean { const r = this.nav.path(this.pos, to, 260, this.wall); this.path = r ? r.pts : []; return !!r; }
+  private go(to: THREE.Vector3, limit = 260): boolean { const r = this.nav.path(this.pos, to, limit, this.wall); this.path = r ? r.pts : []; return !!r; }
 
   /** hand over hand along the outside, through windows and across the gap to the platform */
   private crawl(w: WP, speed: number, dt: number): boolean {
@@ -193,12 +324,20 @@ export class Monster {
   }
   private roam(player: THREE.Vector3, avoid?: THREE.Vector3) {
     const row = rowAt(this.pos.y + 0.2), pr = rowAt(player.y + 0.2), drift = Math.random();
-    const goal = this.nav.scout(this.pos, 34, (x, y, _z, kind, d) => {
+    const locked = this.gateClosed();
+    const goal = this.nav.scout(this.pos, 38, (x, y, _z, kind, d) => {
+      if (locked && !this.vertical && rowAt(y + 0.2) > PLACES.gateRow) return -1e6;
       if (d < 4) return -10;
       let s = Math.random() * 14 + (kind === 'c' ? 7 : kind === 'W' ? 4 : kind === 'p' ? 3 : 0);
-      if (drift < 0.35 && Math.abs(rowAt(y + 0.2) - pr) < Math.abs(row - pr)) s += 14; // slowly haunts the storey you are on
-      if (rowAt(y + 0.2) !== row) s -= 5;
-      if (avoid) s += Math.min(18, Math.hypot(x - avoid.x, y - avoid.y)) * 1.6;
+      if (avoid) {
+        s += Math.min(28, Math.hypot(x - avoid.x, (y - avoid.y) * 1.8)) * 1.8;
+      } else {
+        // softly keep patrol from drifting to the empty extreme ends of the 200m building
+        const pd = Math.hypot(x - player.x, (y - player.y) * 1.5);
+        if (pd > 42) s -= (pd - 42) * 0.45;
+        if (drift < 0.42 && Math.abs(rowAt(y + 0.2) - pr) < Math.abs(row - pr)) s += 16; // occasionally haunts player's storey
+      }
+      if (rowAt(y + 0.2) !== row) s -= 4;
       return s;
     }, this.wall);
     if (goal) this.go(goal);
@@ -210,42 +349,96 @@ export class Monster {
     if (!this.alive || this.state === 'script') return;
     const b = this.body, P = b.pose; this.t += dt;
     P.shield = 0; P.flail = 0; P.reach = 0; P.wall = 0; P.quad = this.wall ? 1 : 0; P.open = 0.06; P.speed = 0;
+
+    // 30s linger cap after reaching/hearing a sound source: force monster to leave far away
+    if (this.lingerAt && !this.deaf && !this.lure && !this.yankTarget && this.state !== 'chase' && this.state !== 'alert') {
+      const dl = Math.hypot(this.pos.x - this.lingerAt.x, this.pos.z - this.lingerAt.z);
+      if (dl < 10 && Math.abs(this.pos.y - this.lingerAt.y) < 2.8) {
+        this.lingerT += dt;
+        if (this.lingerT >= LINGER_MAX) this.departFrom(this.lingerAt);
+      } else if (this.departing) {
+        this.lingerAt = null; this.lingerT = 0;
+      }
+    }
+
     switch (this.state) {
       case 'wander': {
         P.tilt = 0; this.laneT -= dt; if (this.laneT < 0) { this.laneT = 6 + Math.random() * 6; this.lane = Math.random() < 0.5 ? -1 : 1; }
         if (this.must) { this.set('chase'); break; }
-        if (this.lure) { this.go(this.lure); this.set('investigate'); break; }
-        if (!this.path.length) this.roam(player);
+        if (this.lure) { this.go(this.lure, 420); this.set('investigate'); break; }
+        if (!this.path.length) { this.departing = false; this.roam(player); }
         if (!this.wall && this.nav.zone(this.pos).k === 'corr') P.wall = -Math.sin(b.yaw) * this.lane > 0 ? 1 : -1;
         if (this.path.length && (this.path[0].w || this.wall)) P.quad = 1;
         if (this.walk('wander', dt, player)) { this.set('listen'); this.quiet = 1.8 + Math.random() * 2.6; }
+        // face-to-face jumpscare even if player is standing completely still
+        if (this.canCatch(player, eye, true)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
         break;
       }
-      case 'listen': P.tilt = Math.sin(this.t * 1.3) > 0 ? 1 : -0.8; P.open = 0.25; if (this.must) this.set('chase'); else if (this.t > this.quiet) this.set('wander'); break;
+      case 'listen': {
+        P.tilt = Math.sin(this.t * 1.3) > 0 ? 1 : -0.8; P.open = this.stareAt ? 0.55 : 0.25;
+        if (this.stareAt && !this.wall) this.face(this.stareAt, dt, 6);
+        if (this.canCatch(player, eye, true)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
+        if (this.must) this.set('chase'); else if (this.t > this.quiet) { this.stareAt = null; this.set('wander'); }
+        break;
+      }
       case 'investigate': {
-        P.open = 0.3; if (this.path.length && (this.path[0].w || this.wall)) P.quad = 1;
-        if (this.walk('investigate', dt, player, this.lure ? 1.7 : 1)) { this.set('listen'); this.quiet = 3.5; if (this.lure && this.pos.distanceTo(this.lure) < 3) this.lure = null; }
+        P.open = this.trot ? 0.2 : 0.3; if (this.path.length && (this.path[0].w || this.wall)) P.quad = 1;
+        const spdBoost = this.lure ? 1.85 : this.trot ? 1.45 : 1;
+        if (this.walk('investigate', dt, player, spdBoost)) {
+          if (this.lure && this.pos.distanceTo(this.lure) < 3) this.lure = null;
+          else if (this.lure) { this.go(this.lure, 420); break; }
+          if (!this.lingerAt) { this.lingerAt = this.pos.clone(); this.lingerT = 0; }
+          this.trot = false;
+          this.set('listen'); this.quiet = 3.0;
+        }
+        if (this.canCatch(player, eye, true)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
         break;
       }
       case 'alert': { // the shock before the hunt
         P.open = 1; P.tilt = 0; if (!this.wall) this.face(this.heardAt, dt, 8);
+        if (this.canCatch(player, eye, true)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
         if (this.t > 0.85) { this.set('chase'); this.repath = 0; }
         break;
       }
       case 'chase': {
         P.quad = 1; P.open = 0.72 + 0.28 * Math.sin(this.t * 9); P.speed = SPEED.chase;
-        const aim = this.must && this.sinceHeard > 0.7 ? this.must : this.heardAt;
+        const wc = this.wardrobeCheck;
+        const aim = wc ? wc.front : this.yankTarget ? this.yankTarget : (this.must && this.sinceHeard > 0.7 ? this.must : this.heardAt);
         this.repath -= dt; let lost = false;
         // (hanging between two holds it finishes the move before it thinks again)
         if (this.repath <= 0) { this.repath = this.wall ? 0.4 : 0.22; if (!this.go(aim)) { this.path = []; lost = true; } }
         const done = this.walk('chase', dt, player);
-        if (this.canCatch(player, eye)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
-        if (this.must) { if (this.pos.distanceTo(this.must) < 1.5 && !this.wall) this.must = null; else if (lost && this.t > 5) { this.must = null; this.set('search'); } }
-        else if ((done && this.sinceHeard > 0.35) || this.sinceHeard > LOSE_AFTER + 1.5) this.set('search');
+        if (wc) {
+          const yd = Math.hypot(this.pos.x - wc.front.x, this.pos.z - wc.front.z);
+          if (yd < 1.95 && Math.abs(this.pos.y - wc.front.y) < 1.5 && !this.wall) {
+            const wasSeen = wc.seen;
+            this.wardrobeCheck = null; this.yankTarget = null; this.must = null; this.path = [];
+            if (this.hooks.wardrobeArrive) this.hooks.wardrobeArrive(wasSeen);
+            else if (wasSeen && this.hooks.yank) { this.set('scare'); this.hooks.yank(); }
+            else this.set('listen');
+            break;
+          }
+          if (lost && this.t > 6.5) { this.wardrobeCheck = null; this.yankTarget = null; this.must = null; this.set('search'); }
+          break;
+        }
+        if (this.yankTarget) {
+          const yd = Math.hypot(this.pos.x - this.yankTarget.x, this.pos.z - this.yankTarget.z);
+          if (yd < 1.85 && Math.abs(this.pos.y - this.yankTarget.y) < 1.5 && !this.wall) {
+            this.yankTarget = null; this.must = null; this.set('scare'); this.path = [];
+            if (this.hooks.yank) this.hooks.yank(); else this.hooks.caught();
+            break;
+          }
+          if (lost && this.t > 4.5) { this.yankTarget = null; this.must = null; this.set('search'); }
+          break;
+        }
+        if (this.canCatch(player, eye, false)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
+        if (this.must) { if (this.pos.distanceTo(this.must) < 1.5 && !this.wall) { this.must = null; this.lingerAt = this.pos.clone(); } else if (lost && this.t > 5) { this.must = null; this.set('search'); } }
+        else if ((done && this.sinceHeard > 0.35) || this.sinceHeard > LOSE_AFTER + 1.5) { this.lingerAt ??= this.heardAt.clone(); this.set('search'); }
         break;
       }
       case 'search': { // lost: three seconds of listening, then it leaves
         P.open = 0.55; P.tilt = Math.sin(this.t * 2.2); if (!this.wall) P.quad = Math.max(0, 0.5 - this.t);
+        if (this.canCatch(player, eye, true)) { this.set('scare'); this.path = []; this.hooks.caught(); break; }
         if (this.must) this.set('chase'); else if (this.t > LOSE_AFTER) { this.roam(player, this.heardAt); this.set('wander'); }
         break;
       }
@@ -271,11 +464,12 @@ export class Monster {
   }
   private face(p: THREE.Vector3, dt: number, r: number) { const w = Math.atan2(p.x - this.pos.x, p.z - this.pos.z); let d = w - this.body.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); this.body.yaw += d * Math.min(1, dt * r); }
 
-  /** arm's length, audible right now, and nothing solid in between */
-  private canCatch(player: THREE.Vector3, eye: THREE.Vector3): boolean {
-    if (this.sinceHeard > 0.2 || this.wall) return false;
+  /** arm's length, face-to-face contact (even when standing completely still!), and nothing solid in between */
+  private canCatch(player: THREE.Vector3, eye: THREE.Vector3, contact = false): boolean {
+    if (this.wall || this.playerHidden) return false;
     const dx = player.x - this.pos.x, dz = player.z - this.pos.z, d = Math.hypot(dx, dz);
-    if (d > 0.95 || Math.abs(player.y - this.pos.y) > 1.1) return false;
+    const reach = contact ? 0.86 : 0.96;
+    if (d > reach || Math.abs(player.y - this.pos.y) > 1.1) return false;
     for (const h of [0.6, 1.15]) {
       const o = new THREE.Vector3(this.pos.x, this.pos.y + h, this.pos.z), v = new THREE.Vector3(eye.x - o.x, player.y + h + 0.1 - o.y, eye.z - o.z), L = v.length();
       if (L > 0.05 && this.props.ray(o, v.divideScalar(L), L) < L - 0.02) return false;
@@ -321,10 +515,16 @@ export class Monster {
     }
   }
 
-  /** put it out of reach after it caught somebody */
+  /** put it out of reach after it caught somebody or after a safe respawn */
   relocate(from: THREE.Vector3) {
-    const g = this.nav.scout(this.pos, 60, (x, y, z, k) => (k === 'c' ? 6 : 0) + Math.min(46, Math.hypot(x - from.x, (y - from.y) * 2, z - from.z)), this.wall);
-    this.loose(); this.body.place(g ?? this.nav.corridorSpot(ROW_MIN + 4, PLACES.core + 8), 0);
+    const locked = this.gateClosed();
+    const g = this.nav.scout(this.pos, 60, (x, y, _z, k) => {
+      if (locked && !this.vertical && rowAt(y + 0.2) > PLACES.gateRow) return -1e6;
+      return (k === 'c' ? 6 : 0) + Math.min(46, Math.hypot(x - from.x, (y - from.y) * 2, _z - from.z));
+    }, this.wall);
+    this.loose();
+    const fallback = this.nav.corridorSpot(locked ? Math.min(PLACES.gateRow, ROW_MIN + 4) : ROW_MIN + 4, PLACES.core + 8);
+    this.body.place(g ?? fallback, 0);
     this.sinceHeard = 99; this.set('wander');
   }
 }

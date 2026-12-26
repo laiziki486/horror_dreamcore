@@ -24,6 +24,18 @@ export function Hud({ state, touch, game, caption }: { state: GameState; touch: 
       const no = el('noise'); if (no) { const t = f.noise <= 0 ? '没有声音' : `声音传到 ${f.noise % 1 ? f.noise.toFixed(1) : f.noise} 米`; if (no.textContent !== t) no.textContent = t; }
       const pr = el('prompt'); if (pr) { pr.style.opacity = f.prompt ? '1' : '0'; const s = pr.lastElementChild as HTMLElement; if (f.prompt && s.textContent !== f.prompt) s.textContent = f.prompt; }
       const cr = el('cross'); if (cr) { const on = f.gun === 'ready' || f.gun === 'held'; cr.style.width = cr.style.height = on ? '18px' : '4px'; cr.style.borderWidth = on ? '1.5px' : '0'; cr.style.background = on ? 'transparent' : 'rgba(223,233,223,.6)'; }
+      const rh = el('rhythm');
+      if (rh) {
+        const R = f.rhythm;
+        rh.style.opacity = R?.active ? '1' : '0';
+        rh.style.pointerEvents = R?.active ? 'auto' : 'none';
+        if (R?.active) {
+          const z = el('rzone'); if (z) { z.style.left = `${(R.zoneStart * 100).toFixed(2)}%`; z.style.width = `${((R.zoneEnd - R.zoneStart) * 100).toFixed(2)}%`; }
+          const cur = el('rcursor'); if (cur) { cur.style.left = `${(R.cursor * 100).toFixed(2)}%`; cur.style.background = R.flash === 'hit' ? '#7dff9e' : R.flash === 'miss' ? '#ff6452' : '#eef4ed'; }
+          const prog = el('rprog'); if (prog) { prog.style.transform = `scaleX(${R.progress.toFixed(3)})`; }
+          const tm = el('rtime'); if (tm) { const txt = `${R.timeLeft.toFixed(1)}s`; if (tm.textContent !== txt) tm.textContent = txt; }
+        }
+      }
     };
     return () => { clearTimeout(timer); g.onFrame = () => {}; g.onMessage = () => {}; };
   }, [game]);
@@ -32,6 +44,29 @@ export function Hud({ state, touch, game, caption }: { state: GameState; touch: 
     <div ref={root} className="pointer-events-none absolute inset-0 text-[13px]">
       <div className={cn('absolute inset-0 flex justify-center transition-opacity duration-700', state.photo ? 'opacity-100' : 'opacity-0')} aria-hidden>
         <div className="h-full flex-1 bg-black/85" /><div className="h-full" style={{ aspectRatio: '768 / 1376', maxWidth: '100%' }} /><div className="h-full flex-1 bg-black/85" />
+      </div>
+
+      {/* wardrobe louver peek overlay while hiding */}
+      {state.hiding && (
+        <div className="pointer-events-none absolute inset-0" aria-hidden style={{
+          background: 'linear-gradient(to right, rgba(4,6,5,.96) 0%, rgba(4,6,5,.92) 15%, rgba(4,6,5,.15) 26%, rgba(4,6,5,.15) 74%, rgba(4,6,5,.92) 85%, rgba(4,6,5,.96) 100%), repeating-linear-gradient(to bottom, rgba(4,6,5,.92) 0px, rgba(4,6,5,.92) 22px, transparent 22px, transparent 58px)',
+          boxShadow: 'inset 0 0 120px 45px rgba(0,0,0,.92)',
+        }} />
+      )}
+
+      {/* hard-mode 10s wardrobe breath-hold rhythm mini-game */}
+      <div data-k="rhythm" className="absolute left-1/2 top-[68%] flex w-[min(22rem,84vw)] -translate-x-1/2 flex-col items-center gap-2 bg-black/70 px-5 py-3.5 opacity-0 transition-opacity duration-150" onClick={() => game.current?.tapRhythm()}>
+        <div className="flex w-full items-center justify-between text-[13px] text-[#dbe5db]">
+          <span>屏住呼吸 · 按空格 / 点击</span>
+          <span data-k="rtime" className="tabular-nums text-[#e6b9a4]">10.0s</span>
+        </div>
+        <div className="relative h-5 w-full overflow-hidden border border-white/25 bg-[#0c120e]">
+          <div data-k="rzone" className="absolute inset-y-0 bg-[#66d984]/45 border-x border-[#90ffa8]/70" />
+          <div data-k="rcursor" className="absolute inset-y-0 w-1.5 -translate-x-1/2 bg-[#eef4ed] shadow-[0_0_8px_rgba(255,255,255,.85)]" />
+        </div>
+        <div className="h-1.5 w-full overflow-hidden bg-white/15">
+          <div data-k="rprog" className="h-full origin-left bg-[#7dff9e] transition-transform duration-75" style={{ transform: 'scaleX(0)' }} />
+        </div>
       </div>
 
       {/* the last ride: letterbox, nothing else */}
@@ -77,7 +112,7 @@ export function Hud({ state, touch, game, caption }: { state: GameState; touch: 
       </div>
       {!touch && (
         <p className={cn('absolute bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap bg-black/55 px-3.5 py-2 text-[#dbe5db] transition-opacity duration-1000', hint && !state.photo && !msg && !cine ? 'opacity-100' : 'opacity-0')}>
-          {state.locked ? story ? 'WASD 行走，Shift 奔跑，E 互动，F 手电。L 松开鼠标，Esc 暂停' : 'WASD 行走，连按两下空格飞行，右键吸住，左键弹飞。L 松开鼠标，Esc 暂停' : '按住左键拖拽转头，E 互动。L 或双击锁定鼠标，Esc 暂停'}
+          {state.locked ? story ? 'WASD 行走，Shift 奔跑，C 潜行，E 互动/躲柜，左键徒手搬掷，R 重生。F 手电' : 'WASD 行走，连按两下空格飞行，右键吸住，左键弹飞。Esc 暂停' : '按住左键拖拽转头，E 互动，C 潜行。L 锁定鼠标，Esc 暂停'}
         </p>
       )}
     </div>

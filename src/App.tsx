@@ -57,6 +57,9 @@ export default function App() {
         <Menu progress={progress} ready={phase === 'menu'} running={!!state?.running} mode={state?.mode ?? 'story'} diff={state?.diff ?? 'normal'} error={error} settings={settings} onSettings={setSettings} touch={isTouch}
           onBegin={begin} onResume={() => game.current?.resume(lock)} onQuit={() => game.current?.quit()} />
       )}
+      {phase === 'menu' && (state?.overlay?.kind === 'console' || state?.overlay?.kind === 'debug') && (
+        <Overlays overlay={state.overlay} game={game} touch={isTouch} />
+      )}
       {phase === 'play' && state && (
         <>
           <Hud state={state} touch={isTouch} game={game} caption={settings.caption} />

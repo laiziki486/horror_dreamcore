@@ -47,6 +47,10 @@ export class Player {
   running = false;
   /** hearing radius of the noise made right now */
   noise = 0; private burst = 0;
+  /** true when crouch-moving silently (used for hard-mode upward sound block) */
+  sneaking = false;
+  /** non-null while hiding inside a wardrobe: yaw center to peek around */
+  hideYaw: number | null = null;
   private lastTap = 9; private rest = 0;
   invert = false;
 
@@ -62,7 +66,7 @@ export class Player {
     this.dip = this.dipV = this.eyeLag = this.phase = this.smoothSpeed = 0;
     this.crouch = 0;
     this.onGround = true;
-    this.flying = false; this.noise = 0; this.burst = 0;
+    this.flying = false; this.noise = 0; this.burst = 0; this.sneaking = false; this.hideYaw = null;
   }
   /** wake up somewhere else */
   wake(p: THREE.Vector3, yaw: number) { this.toReference(); this.pos.copy(p); this.yaw = yaw; this.pitch = 0; this.roll = 0; this.stamina = 1; this.exhausted = false; }
@@ -72,7 +76,15 @@ export class Player {
     if (this.frozen) return;
     const k = 0.0021 * this.sensitivity;
     this.yaw -= dx * k;
-    this.pitch = Math.max(-1.54, Math.min(1.54, this.pitch - dy * k));
+    if (this.hideYaw !== null) {
+      let d = this.yaw - this.hideYaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      d = Math.max(-0.78, Math.min(0.78, d));
+      this.yaw = this.hideYaw + d;
+      this.pitch = Math.max(-0.58, Math.min(0.58, this.pitch - dy * k));
+    } else {
+      this.pitch = Math.max(-1.54, Math.min(1.54, this.pitch - dy * k));
+    }
   }
   /** a key press of space: jump, or the second half of a double tap */
   requestJump() {
@@ -134,6 +146,16 @@ export class Player {
 
   update(dt: number) {
     const k = this.keys, p = this.pos, v = this.vel;
+    if (this.hideYaw !== null) {
+      v.set(0, 0, 0);
+      this.moving = false; this.running = false; this.sneaking = false; this.noise = 0; this.burst = 0;
+      this.crouch += (0 - this.crouch) * Math.min(1, dt * 10);
+      this.smoothSpeed = 0;
+      this.rest -= dt; if (this.rest <= 0) this.stamina = Math.min(1, this.stamina + dt / 5.5);
+      if (this.exhausted && this.stamina > 0.3) this.exhausted = false;
+      this.indoor = true;
+      return;
+    }
     let ix = 0, iz = 0;
     if (!this.frozen && !this.rooted) {
       ix = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) + this.touch.x;
@@ -141,23 +163,27 @@ export class Player {
     }
     const L = Math.hypot(ix, iz);
     if (L > 1) { ix /= L; iz /= L; }
-    const wantCrouch = !this.frozen && !this.rooted && (k.has('ControlLeft') || k.has('KeyC'));
+    // crouch uses C only (ControlLeft excluded so Ctrl+W never closes browser tab)
+    const wantCrouch = !this.frozen && !this.rooted && k.has('KeyC');
     const shift = k.has('ShiftLeft') || k.has('ShiftRight') || this.touch.run;
     this.lastTap += dt;
-    // stamina: seven seconds of running, then you have to walk it off
+    // stamina: sprint drains dt/7.5; sneak-moving while crouched drains half as fast (dt/15)
     if (this.exhausted && this.stamina > 0.3) this.exhausted = false;
-    const run = shift && !(wantCrouch && !this.flying) && (this.flying || this.endless || !this.exhausted);
+    const sneak = wantCrouch && !this.flying && (this.endless || !this.exhausted);
+    const run = shift && !(sneak && !this.flying) && (this.flying || this.endless || !this.exhausted);
     this.running = run && !this.flying && L > 0.05 && this.onGround;
+    this.sneaking = sneak && !run && !this.flying && L > 0.05 && this.onGround;
     if (this.running && !this.endless) { this.stamina = Math.max(0, this.stamina - dt / 7.5); this.rest = 0.7; if (this.stamina === 0) this.exhausted = true; }
+    else if (this.sneaking && !this.endless) { this.stamina = Math.max(0, this.stamina - dt / 15.0); this.rest = 0.6; if (this.stamina === 0) this.exhausted = true; }
     else { this.rest -= dt; if (this.rest <= 0) this.stamina = Math.min(1, this.stamina + dt / (this.moving ? 9 : 5.5)); }
     this.solids.length = 0;
     this.collect(p.x, p.y, p.z, this.solids);
     // crouching
-    const tc = (wantCrouch && !this.flying) || (this.crouch > 0.5 && this.hits(p.x, p.y, p.z, HEIGHT)) ? 1 : 0;
+    const tc = (sneak && !this.flying) || (this.crouch > 0.5 && this.hits(p.x, p.y, p.z, HEIGHT)) ? 1 : 0;
     this.crouch += (tc - this.crouch) * Math.min(1, dt * 12);
     const h = this.crouch > 0.5 ? CROUCH_H : HEIGHT;
 
-    const sp = this.flying ? (run ? FLY_FAST : FLY) : wantCrouch ? 1.2 : run ? RUN : WALK;
+    const sp = this.flying ? (run ? FLY_FAST : FLY) : sneak ? 1.2 : run ? RUN : WALK;
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
     const wx = (ix * c - iz * s) * sp, wz = (-ix * s - iz * c) * sp;
     const acc = this.flying ? (L > 0.01 ? 4.2 : 5.5) : this.onGround ? (L > 0.01 ? 11 : 13) : 2.6;
@@ -213,7 +239,7 @@ export class Player {
     if (this.flying) { p.x = Math.max(-190, Math.min(230, p.x)); p.y = Math.max(-46, Math.min(96, p.y)); p.z = Math.max(-62, Math.min(104, p.z)); }
     else if (p.y < -62) this.ev.fell();
     this.burst = Math.max(0, this.burst - dt * 30);
-    const hv = Math.hypot(v.x, v.z), loud = this.flying || !this.onGround || hv < 0.35 || L < 0.05 ? 0 : wantCrouch ? HEAR.crouch : this.running ? HEAR.run : HEAR.walk;
+    const hv = Math.hypot(v.x, v.z), loud = this.flying || !this.onGround || hv < 0.35 || L < 0.05 ? 0 : sneak ? HEAR.crouch : this.running ? HEAR.run : HEAR.walk;
     this.noise = Math.max(loud, this.burst);
 
     this.indoor = p.z < 0.05 && p.z > -7.9;

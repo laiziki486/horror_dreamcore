@@ -8,9 +8,9 @@ import { ENDINGS, ORDER, seenEndings } from './endings';
 
 const QUALITIES: [QualityName, string][] = [['low', '低'], ['medium', '中'], ['high', '高'], ['ultra', '极致']];
 const KEYS: [string, string][] = [
-  ['WASD', '行走'], ['Shift', '奔跑'], ['空格', '跳'], ['Ctrl / C', '蹲'],
-  ['E', '互动，踹门'], ['F', '手电'], ['Q', '拉响蜂鸣报警器'], ['J', '翻看读过的纸'],
-  ['B', '第一或第三人称'], ['L', '锁定或松开鼠标'], ['R', '回到上个安全处'], ['Esc', '暂停'],
+  ['WASD', '行走'], ['Shift', '奔跑'], ['空格', '跳'], ['C', '蹲 / 潜行'],
+  ['E', '互动，躲衣柜，踹门'], ['左/右键', '徒手搬掷 / 牵引'], ['F', '手电'], ['Q', '蜂鸣报警器'],
+  ['J', '读过的纸'], ['B', '第一/第三人称'], ['R', '重生确认'], ['~', '控制台'],
 ];
 const GUN_KEYS = '拿到牵引器以后：右键吸住，左键弹飞，连按两下空格起飞';
 const primary = 'min-h-12 bg-[#cfe6d2] px-5 py-3 text-left text-[15px] font-medium text-[#0b120d] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cfe6d2]';
@@ -102,9 +102,11 @@ export function Menu({ progress, ready, running, mode, diff, error, settings, on
               {!touch && (
                 <p className="mt-2.5 text-[13px] leading-relaxed text-[#a3aea5]">{GUN_KEYS}</p>
               )}
-              <button onClick={() => setPanel((v) => !v)} aria-expanded={panel} className="mt-1.5 min-h-10 text-[13px] text-[#b3beb4] underline decoration-[#5d6a60] underline-offset-4 hover:text-white">
-                {panel ? '收起设置' : '画质与操作设置'}
-              </button>
+              <div className="mt-1.5 flex items-center gap-4">
+                <button onClick={() => setPanel((v) => !v)} aria-expanded={panel} className="min-h-10 text-[13px] text-[#b3beb4] underline decoration-[#5d6a60] underline-offset-4 hover:text-white">
+                  {panel ? '收起设置' : '画质与操作设置'}
+                </button>
+              </div>
               {panel && (
                 <div className="mt-2 bg-black/60 px-4 py-3">
                   <div className="flex items-center gap-3 py-1.5 text-[13px]">
