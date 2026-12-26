@@ -155,8 +155,10 @@ export interface HumanState {
   sit?: number;
   /** the right leg goes for something: weight and place of the sole */
   leg?: { k: number; at: THREE.Vector3 } | null;
-  /** arms thrown out, bracing */
+  /** 0..1 bracing stance (wide feet, bent knees, leaning forward, hands forward/out) */
   brace?: number;
+  /** -1..1 lateral weight shift / roll counter-balance while bracing in a rocking gondola */
+  sway?: number;
 }
 
 export class Human {
@@ -189,11 +191,15 @@ export class Human {
     if (hs > 0.2) { v0.set((s.vel.x * fx + s.vel.z * fz) / hs, 0, (s.vel.x * fz - s.vel.z * fx) / hs); this.dir.x += (v0.z - this.dir.x) * k(9); this.dir.y += (v0.x - this.dir.y) * k(9); }
     const stride = mix(0.74, 1.3, this.run) * mix(1, 0.7, s.crouch); this.cyc = (this.cyc + (s.ground ? hs * dt : 0) / (2 * stride)) % 1;
     const back = s.fp ? 0.15 + 0.05 * Math.max(0, -s.pitch) : 0;
+    const br = s.brace ?? 0, sway = s.sway ?? 0;
     this.root.position.set(pos.x - fx * back, pos.y, pos.z - fz * back); this.root.quaternion.setFromEuler(e0.set(0, yaw + Math.PI, 0));
     const sw = Math.sin(this.cyc * 6.2832), W = this.w, cr = s.crouch, pel = this.bones[B.pelvis], fpK = s.fp ? 0.25 : 1;
-    pel.position.set(0, 0.965 - cr * 0.46 - 0.018 * W * Math.abs(sw) - this.run * W * 0.035 - sit * 0.5, -cr * 0.12 * (s.fp ? 1.6 : 1) - sit * 0.02);
-    this.rot('pelvis', cr * 0.15 + this.fly * 0.25 * fpK, sw * 0.08 * W, 0); this.rot('spine', (0.03 + cr * 0.3 + this.run * W * 0.12) * fpK + Math.sin(this.t * 1.5) * 0.006, -sw * 0.08 * W, 0); this.rot('chest', (0.02 + cr * 0.22 + this.run * W * 0.08) * fpK, -sw * 0.07 * W, 0);
-    this.rot('neck', (-cr * 0.35 - this.run * W * 0.1) * fpK - s.pitch * 0.35); this.rot('head', (-cr * 0.25) * fpK - s.pitch * 0.55);
+    pel.position.set(sway * 0.075 * br, 0.965 - cr * 0.46 - 0.018 * W * Math.abs(sw) - this.run * W * 0.035 - sit * 0.5 - br * 0.11, -cr * 0.12 * (s.fp ? 1.6 : 1) - sit * 0.02 - br * 0.04);
+    this.rot('pelvis', cr * 0.15 + this.fly * 0.25 * fpK + br * 0.12, sw * 0.08 * W + sway * 0.06 * br, -sway * 0.07 * br);
+    this.rot('spine', (0.03 + cr * 0.3 + this.run * W * 0.12 + br * 0.18) * fpK + Math.sin(this.t * 1.5) * 0.006, -sw * 0.08 * W - sway * 0.05 * br, -sway * 0.09 * br);
+    this.rot('chest', (0.02 + cr * 0.22 + this.run * W * 0.08 + br * 0.10) * fpK, -sw * 0.07 * W, -sway * 0.06 * br);
+    this.rot('neck', (-cr * 0.35 - this.run * W * 0.1 - br * 0.16) * fpK - s.pitch * 0.35, 0, sway * 0.08 * br);
+    this.rot('head', (-cr * 0.25 - br * 0.1) * fpK - s.pitch * 0.55);
     for (const n of ['head', 'uaL', 'uaR']) this.bones[B[n]].scale.setScalar(1);
     if (s.fp) { this.bones[B.head].scale.setScalar(0.001); if (s.hideL) this.bones[B.uaL].scale.setScalar(0.001); if (s.hideR) this.bones[B.uaR].scale.setScalar(0.001); }
     this.root.updateMatrixWorld(true);
@@ -205,18 +211,19 @@ export class Human {
       if (ph < duty) { const u = ph / duty; z = A * (1 - 2 * u); pit = smooth(0.7, 1, u) * 0.5; y = smooth(0.75, 1, u) * 0.04; } else { const u = (ph - duty) / (1 - duty), e = u * u * (3 - 2 * u); z = A * (2 * e - 1); y = Math.sin(u * Math.PI) * lift + 0.04 * (1 - u); pit = mix(0.7, -0.25, e); }
       const tg = v0.set(sd * 0.1 + this.dir.x * -z * W, 0.095 + y * W, (i ? -0.03 : 0.05) * (1 - W) + this.dir.y * z * W + cr * 0.03).clone();
       if (this.air > 0.01) tg.lerp(v1.set(sd * 0.11, 0.26 + (i ? 0.1 : 0), i ? -0.12 : 0.1), this.air); if (this.fly > 0.01) tg.lerp(v1.set(sd * 0.09, 0.17 + 0.03 * Math.sin(this.t * 2 + i), -0.3 - 0.05 * i), this.fly); if (sit > 0) tg.lerp(v1.set(sd * 0.12, 0.095, 0.4), sit);
+      if (br > 0.01 && sit < 0.1) tg.lerp(v1.set(sd * 0.24, 0.095, i ? -0.14 : 0.14), br);
       if (i && s.leg && s.leg.k > 0.01) tg.lerp(v1.copy(s.leg.at).applyMatrix4(inv), s.leg.k);
-      const w = this.limb('th' + n, 'sh' + n, 'ft' + n, tg, v1.set(sd * 0.12, 0, 1), inv, iq);
-      this.bones[B['ft' + n]].quaternion.copy(w.invert()).multiply(new THREE.Quaternion().setFromEuler(e0.set(pit * W + this.air * 0.4 + this.fly * 0.9 - (i && s.leg ? s.leg.k * 0.9 : 0), sd * 0.13, 0)));
+      const w = this.limb('th' + n, 'sh' + n, 'ft' + n, tg, v1.set(sd * 0.18, 0, 1), inv, iq);
+      this.bones[B['ft' + n]].quaternion.copy(w.invert()).multiply(new THREE.Quaternion().setFromEuler(e0.set(pit * W + this.air * 0.4 + this.fly * 0.9 - (i && s.leg ? s.leg.k * 0.9 : 0), sd * 0.16, 0)));
     }
     /* arms */
     for (const [i, n, sd] of [[0, 'L', 1], [1, 'R', -1]] as const) {
       const goal = i ? s.right : s.left, arm = -sw * sd * W;
       const tg = goal ? goal.clone().applyMatrix4(inv) : v0.set(sd * mix(0.27, 0.24, this.run), mix(0.92, 1.1, this.run * W) - cr * 0.33 + Math.abs(arm) * 0.03 - sit * 0.3, 0.05 + arm * mix(0.17, 0.27, this.run) + this.run * W * 0.12 + cr * 0.16 + sit * 0.28).clone();
       if (!goal && this.air + this.fly > 0.01) tg.lerp(v1.set(sd * 0.42, 1.08 + 0.02 * Math.sin(this.t * 2.2 + i), 0.02), Math.min(0.8, this.air + this.fly * 0.7));
-      if (!goal && s.brace) tg.lerp(v1.set(sd * 0.62, 1.2, 0.12), s.brace);
-      const w = this.limb('ua' + n, 'fa' + n, 'ha' + n, tg, v1.set(sd * 0.45, -0.35, -1), inv, iq);
-      this.bones[B['ha' + n]].quaternion.setFromEuler(e0.set(goal ? -0.35 : 0, 0, 0)); void w;
+      if (!goal && br > 0.01) tg.lerp(v1.set(sd * (0.42 - sway * 0.05 * sd), 0.94 + sway * 0.06 * sd, 0.32 + Math.sin(this.t * 3.1 + i * 1.4) * 0.025), br);
+      const w = this.limb('ua' + n, 'fa' + n, 'ha' + n, tg, v1.set(sd * 0.55, -0.45, -0.7), inv, iq);
+      this.bones[B['ha' + n]].quaternion.setFromEuler(e0.set(goal ? -0.35 : -0.25 * br, 0, 0)); void w;
     }
     this.root.updateMatrixWorld(true);
   }

@@ -24,14 +24,14 @@ const float FOG_SIGMA = 0.0252;
 // the bank thickens with altitude and swallows the roof line
 float fogDensity(float y){ return FOG_SIGMA * (1.0 + 1.35 * smoothstep(8.0, 50.0, y)); }
 // luminance of the fog as a function of altitude: pale above the roofs, black in the abyss
-uniform float uDawn, uLitTop; // endings: the fog brightens / the storeys go dark from the top
+uniform float uDawn, uLitTop, uBlackout; // endings: the fog brightens / storeys go dark / the surrounding void turns pitch black
 float skyLum(float y){
   float hi = 0.186 / (1.0 + exp(-(y - 29.0) / 9.0)) * smoothstep(-18.0, 6.0, y);
   float low = smoothstep(-10.0, 10.0, y);
   return hi + 0.0128 * exp(clamp(y, -60.0, 24.0) / 24.0) * low * low;
 }
 vec3 skyTint(float y){ return mix(vec3(0.855, 1.0, 0.915), vec3(0.925, 1.0, 0.965), smoothstep(-4.0, 34.0, y)); }
-vec3 skyRad(float y){ return skyTint(y) * skyLum(y) + vec3(1.0, 0.90, 0.74) * uDawn; }
+vec3 skyRad(float y){ return (skyTint(y) * skyLum(y) + vec3(1.0, 0.90, 0.74) * uDawn) * (1.0 - clamp(uBlackout, 0.0, 1.0) * 0.996); }
 // fraction of the hemisphere filled by the glowing facade strip at distance d
 float facadeFill(float y, float d){
   d = max(d, 0.35); float top = clamp(uLitTop, LIT_BOTTOM, LIT_TOP);
@@ -111,12 +111,16 @@ float lineE(vec3 P, vec3 N, vec3 A, vec3 B){
 vec3 edgeF(vec3 a, vec3 b){
   float x = dot(a, b), y = abs(x);
   float v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.4175940 + (4.1616724 + y) * y);
-  float k = x > 0.0 ? v : 0.5 * inversesqrt(max(1.0 - x * x, 1e-7)) - v;
+  float k = x > 0.0 ? v : 0.5 * inversesqrt(max(1.0 - x * x, 1e-3)) - v;
   return cross(a, b) * k;
 }
 float doorway(vec3 P, vec3 N, float cx, float y0, float z){
-  vec3 a = normalize(vec3(cx - 0.43, y0, z) - P), b = normalize(vec3(cx + 0.43, y0, z) - P), c = normalize(vec3(cx + 0.43, y0 + 2.0, z) - P), d = normalize(vec3(cx - 0.43, y0 + 2.0, z) - P);
-  return abs(dot(edgeF(a, b) + edgeF(b, c) + edgeF(c, d) + edgeF(d, a), N));
+  vec3 p0 = vec3(cx - 0.43, y0, z) - P, p1 = vec3(cx + 0.43, y0, z) - P;
+  vec3 p2 = vec3(cx + 0.43, y0 + 2.0, z) - P, p3 = vec3(cx - 0.43, y0 + 2.0, z) - P;
+  if (min(min(dot(p0, p0), dot(p1, p1)), min(dot(p2, p2), dot(p3, p3))) < 1e-4) return 0.0;
+  vec3 a = normalize(p0), b = normalize(p1), c = normalize(p2), d = normalize(p3);
+  float ff = dot(edgeF(a, b) + edgeF(b, c) + edgeF(c, d) + edgeF(d, a), N);
+  return clamp(abs(ff), 0.0, 1.0);
 }
 `;
 
@@ -159,13 +163,15 @@ const vec2 POIS[12] = vec2[12](vec2(-0.326,-0.406),vec2(-0.840,-0.074),vec2(-0.6
 float lampShadow(vec3 P, vec3 N){
   vec4 q = uShadowMat * vec4(P + N * 0.012, 1.0);
   vec3 s = q.xyz / q.w;
-  if (q.w <= 0.0 || any(greaterThan(abs(s.xy - 0.5), vec2(0.499)))) return 1.0;
+  float edge = max(abs(s.x - 0.5), abs(s.y - 0.5));
+  if (q.w <= 0.0 || edge > 0.499) return 1.0;
+  float fade = 1.0 - smoothstep(0.45, 0.499, edge);
   float an = hash12(gl_FragCoord.xy) * 6.283;
   mat2 R = mat2(cos(an), sin(an), -sin(an), cos(an));
   float o = 0.0;
   float rad = 2.6 / 4096.0;
   for (int i = 0; i < 12; i++) o += texture(uShadow, vec3(s.xy + R * POIS[i] * rad, s.z - 0.00006));
-  return o / 12.0;
+  return mix(1.0, o / 12.0, fade);
 }
 vec3 lampLight(vec3 P, vec3 N, vec3 V, vec3 alb, float rough, float f0){
   vec3 d = uLampPos - P; float r2 = dot(d, d); vec3 L = d / sqrt(r2);
@@ -190,7 +196,7 @@ vec3 outdoorAmbient(vec3 P, vec3 N){
   vec3 e = skyRad(P.y + 5.0 + N.y * 17.0) * mix(0.55, 1.0, 0.5 + 0.5 * N.y);
   float d = max(P.z, 0.0);
   float toward = pow(clamp(0.5 - 0.5 * N.z + 0.12 * N.y, 0.0, 1.0), 1.4);
-  e += WINDOW_TINT * facadeFill(P.y, d) * toward * 0.045 * exp(-d * FOG_SIGMA) * step(0.0, P.z);
+  e += WINDOW_TINT * facadeFill(P.y, d) * toward * 0.045 * exp(-d * FOG_SIGMA) * step(0.0, P.z) * (1.0 - clamp(uBlackout, 0.0, 1.0));
   return e;
 }
 

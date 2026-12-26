@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { Building } from '../world/building';
 import { BAYS, ENTRY_BAY, PLACES, ROOF_Y, ROW_MAX, ROW_MIN, backInfo, bayIndexAt, hash, moduleFor, rowAt, rowY } from '../world/layout';
-import { BACK_SHIFT, DEPTH, DOOR_H, DOOR_W, MOD, type Solid } from '../world/modules';
+import { BACK_SHIFT, CORR_Z0, DEPTH, DOOR_H, DOOR_W, MOD, MODULES, type Solid } from '../world/modules';
 import { mulberry } from '../world/noise';
 import { BARRICADE, PILES, special } from './plan';
 import { PROP, PROPS } from '../world/propdefs';
@@ -28,6 +28,8 @@ export interface Prop {
   airborne: number;
   /** time of its last knock, so a rolling thing does not machine-gun */
   hush: number;
+  /** tossed by the player's bare hands; landing draws the monster at a trot within 20m */
+  thrown?: boolean;
 }
 
 type Spec = [type: string, x: number, y: number, z: number, yaw: number, tilt?: number];
@@ -310,11 +312,14 @@ export class Props {
     }
     return s;
   }
+  /** returns true for rooms containing a hiding wardrobe so corner decor doesn't clip into it */
+  skipCorner: (bay: number, row: number, side: 0 | 1) => boolean = () => false;
+
   /** shoulder push */
   shove(p: Prop, dx: number, dz: number, dt: number) {
     if (!p.body) return;
-    // light things slide, crates creep, wardrobes and beds need the gun
-    const m = PROPS[p.type].mass, f = m * (m < 5 ? 17 : m < 12 ? 11.5 : 4) * dt;
+    // light things slide, mannequins/crates move steadily, heavy wardrobes and beds need the gun
+    const m = PROPS[p.type].mass, f = m * (m < 5 ? 18 : m <= 12 ? 15 : 4.5) * dt;
     p.body.applyImpulse({ x: dx * f, y: 0, z: dz * f }, true);
   }
 
@@ -339,12 +344,37 @@ export class Props {
   private populate() {
     for (const b of BAYS) if (b.kind === 'cell') for (let r = ROW_MIN; r <= ROW_MAX; r++) for (const side of [0, 1] as const) {
       const f = side ? -1 : 1, ox = side ? b.ox + BACK_SHIFT : b.ox, oz = side ? -DEPTH : 0, y = rowY(r);
-      for (const [t, x, dy, z, yaw, tilt] of furnish(b.id, r, side)) this.spawn(t, ox + f * x, y + dy + PROPS[PROP[t]].rest + 0.002, oz + f * z, yaw + (side ? Math.PI : 0), tilt ?? 0);
+      const hasW = this.skipCorner(b.id, r, side);
+      for (const [t, x, dy, z, yaw, tilt] of furnish(b.id, r, side)) {
+        if (hasW && x > 1.72 && z > -1.78) continue;
+        this.spawn(t, ox + f * x, y + dy + PROPS[PROP[t]].rest + 0.002, oz + f * z, yaw + (side ? Math.PI : 0), tilt ?? 0);
+      }
     }
+    // helper: avoid spawning bulky litter directly in front of any doorway
+    const blocksDoor = (bIdx: number, x: number, r: number, z: number): boolean => {
+      const b = BAYS[bIdx];
+      if (b.kind === 'core' && z > -3.7 && Math.abs(x - (b.x0 + 0.52)) < 0.95) return true;
+      if (b.kind === 'cell') {
+        const mod0 = moduleFor(bIdx, r), mod1 = backInfo(bIdx, r).mod;
+        const dx0 = MODULES[mod0].door ? b.ox + MODULES[mod0].door!.hx - 0.43 : -1e9;
+        const dx1 = MODULES[mod1].door ? b.ox + BACK_SHIFT - MODULES[mod1].door!.hx + 0.43 : -1e9;
+        if (z > -3.75 && Math.abs(x - dx0) < 0.95) return true;
+        if (z < -4.10 && Math.abs(x - dx1) < 0.95) return true;
+      }
+      return false;
+    };
     // corridor litter and the odd alarm
     for (const b of BAYS) for (let r = ROW_MIN; r <= ROW_MAX; r++) {
       const h = hash(b.id, r, 821), x = b.x0 + 0.5 + hash(b.id, r, 822) * (b.x1 - b.x0 - 1), y = rowY(r), s = h < 0.5 ? -3.25 : -4.45, yaw = h * 60;
-      const put = (t: string, dx = 0) => this.spawn(t, x + dx, y + PROPS[PROP[t]].rest + 0.002, s, yaw);
+      const put = (t: string, dx = 0) => {
+        const px = x + dx;
+        if (t !== 'earman' && !PROPS[PROP[t]].small && blocksDoor(b.id, px, r, s)) return;
+        const eb = BAYS[ENTRY_BAY];
+        const ed = MODULES[moduleFor(ENTRY_BAY, 0)].door;
+        const doorX = ed ? eb.ox + ed.hx - DOOR_W / 2 : (eb.x0 + eb.x1) / 2;
+        const rot = t === 'earman' ? Math.atan2(doorX - px, CORR_Z0 - s) : yaw;
+        this.spawn(t, px, y + PROPS[PROP[t]].rest + 0.002, s, rot);
+      };
       if (b.kind === 'pier1' || b.kind === 'pier2') { if (hash(b.id, r, 823) < 0.7) this.spawn('extinguisher', (b.x0 + b.x1) / 2 + 0.42 * ((b.x1 - b.x0) / 1.9), y + 0.262, -3.14, 0.3); }
       else if (h < 0.03) put('chair'); else if (h < 0.055) put('carton'); else if (h < 0.075) put('bucket'); else if (h < 0.09) put(r === 0 && Math.abs(x - BAYS[ENTRY_BAY].ox - 2) < 6 ? 'earman' : 'mannequin'); else if (h < 0.115) put('bottle'); else if (h < 0.13) put('cone'); else if (h > 0.985) put('buzzer');
     }

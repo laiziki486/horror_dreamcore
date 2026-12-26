@@ -36,24 +36,70 @@ export class Finale {
   free = true; showPlayer = true;
   /** where he stands in the car while he may not */
   stand: [number, number] = [0, 0.3];
-  fade = 1; white = 0; dawn = 0; litTop = 999; fear = 0; hurt = 0; shake = 0; exposure: number | null = null; clear = 1; twin = 0; dream = 0; day = 0;
+  fade = 1; white = 0; dawn = 0; blackout = 0; litTop = 999; fear = 0; hurt = 0; shake = 0; exposure: number | null = null; clear = 1; twin = 0; dream = 0; day = 0;
   /** body of the player */
-  sit = 0; brace = 0; leg: { k: number; at: THREE.Vector3 } | null = null; eyeDrop = 0; roll = 0; zoom = 1;
+  sit = 0; brace = 0; sway = 0; leg: { k: number; at: THREE.Vector3 } | null = null; eyeDrop = 0; roll = 0; zoom = 1;
+  /** real world-space hand grip targets (e.g. gondola rails during rock/stomp) */
+  leftGrip: THREE.Vector3 | null = null; rightGrip: THREE.Vector3 | null = null;
   /** nothing but white is left of the building */
   gone = false;
+  /** true when launched from debug preview (never counts as a real clear) */
+  preview = false;
   focus: { label: string; act: () => void; at: () => THREE.Vector3 } | null = null;
   t = 0; private s = 0; private dist = 0; private speed = 0; private halt = false; private sag = 0; private sagV = 0; private tilt = 0; private tiltV = 0; private lamp = 1; private darkT = -1;
   private vel = V(0, 0, 0); private p0 = V(0, 0, 0); private path: THREE.Vector3[] = []; private seen = new Set<string>(); private mood: Mood = 'mute'; private light = new Float32Array(12); private foe = false; private opening = false; private doorP = V(0, 0, 0);
   gentle = false; private wait = 1.15;
 
-  constructor(private story: Story, private monster: Monster, private gun: GravGun, private player: Player, private audio: Soundscape, private dreamland: Dream, private done: (id: EndingId) => void) {}
+  constructor(private story: Story, private monster: Monster, private gun: GravGun, private player: Player, private audio: Soundscape, private dreamland: Dream, private done: (id: EndingId, preview: boolean) => void) {}
 
   /** walking on his own two feet in the epilogue */
   get walking() { return this.active && (this.phase === 'void' || this.phase === 'field'); }
 
-  begin(diff: Diff) {
-    this.stop(); this.active = true; this.t = this.s = 0; this.phase = 'depart'; this.free = true; this.showPlayer = true; this.fade = 1; this.dist = this.speed = this.sag = this.sagV = this.tilt = this.tiltV = 0; this.lamp = 1; this.seen.clear(); this.mood = 'mute'; this.path = []; this.halt = false; this.darkT = -1; this.opening = false;
-    this.id = diff === 'easy' ? 'quiet' : diff === 'hard' ? 'true' : 'normal'; this.foe = this.monster.alive; this.gun.drop();
+  begin(diff: Diff, startPhase?: 'rock' | 'void' | 'field', isPreview = false) {
+    this.stop(); this.active = true; this.preview = isPreview; this.t = this.s = 0; this.phase = 'depart'; this.free = true; this.showPlayer = true; this.fade = 1; this.dist = this.speed = this.sag = this.sagV = this.tilt = this.tiltV = 0; this.lamp = 1; this.blackout = 0; this.seen.clear(); this.mood = 'mute'; this.path = []; this.halt = false; this.darkT = -1; this.opening = false;
+    this.id = diff === 'easy' ? 'quiet' : diff === 'hard' ? 'true' : 'normal'; this.foe = this.monster.alive || isPreview; this.gun.drop();
+    if (isPreview || startPhase) {
+      this.story.called = true; this.story.arrived = true; this.story.leaving = 1;
+      this.story.cabin.visible = true;
+    }
+    if (startPhase) {
+      this.dist = startPhase === 'rock' ? 8 : 26;
+      this.story.placeCabin(this.dist, 0, 0, 0, startPhase === 'rock' ? 1 : 0);
+      this.story.cabinDelta.set(0, 0, 0);
+      const c = this.story.cabin.position;
+      this.player.vel.set(0, 0, 0); this.player.keys.clear();
+      this.player.pos.set(c.x, c.y + 0.02, c.z + 0.14);
+      if (startPhase === 'rock') {
+        const b = this.monster.script();
+        b.root.visible = true; b.gripK = [1, 1];
+        Object.assign(b.pose, { quad: 0, open: 0.7, shield: 0, flail: 0, tilt: 0, reach: 0, speed: 0, wall: 0, hang: 1 });
+        this.foe = true; this.free = false;
+        this.player.yaw = 0; this.player.pitch = -0.12;
+        this.go('rock');
+      } else if (startPhase === 'void') {
+        this.foe = false; this.halt = true; this.gone = true; this.story.openFront = true;
+        this.doorP.set(c.x, c.y - 0.09, c.z - 7.4);
+        this.dreamland.void(this.doorP, c.y - 0.09, 1);
+        this.player.pos.set(c.x, c.y - 0.09, c.z - 1.2); this.player.yaw = 0; this.player.pitch = 0;
+        this.go('void');
+      } else if (startPhase === 'field') {
+        this.foe = false; this.halt = true; this.gone = true; this.story.openFront = true;
+        this.doorP.set(c.x, c.y - 0.09, c.z - 7.4);
+        this.dreamland.open = 1;
+        this.dreamland.field(this.doorP.y, 0, this.doorP);
+        this.player.pos.set(this.doorP.x, this.doorP.y + 0.02, this.doorP.z - 0.9); this.player.yaw = 0; this.player.pitch = 0.05;
+        this.go('field');
+      }
+      return;
+    }
+    if (isPreview) {
+      this.story.placeCabin(0, 0, 0, 0, 1);
+      this.story.cabinDelta.set(0, 0, 0);
+      const c = this.story.cabin.position;
+      this.player.pos.set(c.x, c.y + 0.02, c.z + 0.16);
+      this.player.vel.set(0, 0, 0); this.player.keys.clear();
+      this.player.yaw = 0; this.player.pitch = -0.05;
+    }
     if (this.foe) { // it takes the shortest way: out of the hut, or from wherever the siren has lured it on the roof
       const m = this.monster.pos, near = m.y > ROOF_Y - 0.5 && m.z < 0.6 && Math.abs(m.x - this.dock.x) < 26, b = this.monster.script(), D = this.dock;
       const start = near ? V(m.x, ROOF_Y, m.z) : V(CX + 0.52, ROOF_Y, -2.35), up = near && m.z > -3 && Math.abs(m.x - D.x) < 1, side = Math.sign(start.x - D.x) || 1;
@@ -64,11 +110,11 @@ export class Finale {
     }
   }
   stop() {
-    this.active = false; this.shot = null; this.aim = null; this.focus = null; this.leg = null; this.white = this.dawn = this.hurt = this.fear = this.shake = this.twin = this.dream = this.day = this.sit = this.brace = this.eyeDrop = this.roll = 0; this.clear = this.zoom = 1; this.litTop = 999; this.exposure = null; this.gun.cine = null; this.lamp = 1; this.gone = false; this.stand = [0, 0.3];
+    this.active = false; this.preview = false; this.shot = null; this.aim = null; this.focus = null; this.leg = null; this.leftGrip = this.rightGrip = null; this.white = this.dawn = this.blackout = this.hurt = this.fear = this.shake = this.twin = this.dream = this.day = this.sit = this.brace = this.sway = this.eyeDrop = this.roll = 0; this.clear = this.zoom = 1; this.litTop = 999; this.exposure = null; this.gun.cine = null; this.lamp = 1; this.gone = false; this.stand = [0, 0.3];
     this.story.openFront = false; this.dreamland.hide(); this.audio.heaven(0); this.player.roll = 0; const b = this.monster.body; b.gripK = [0, 0]; b.pose.hang = 0;
   }
   skip() { if (this.active && this.t > 1) this.end(); }
-  private end() { const id = this.id; this.phase = 'over'; this.active = false; this.gun.cine = null; this.done(id); }
+  private end() { const id = this.id, pv = this.preview; this.phase = 'over'; this.active = false; this.gun.cine = null; this.done(id, pv); }
   private get dock() { return this.story.dockPoint; }
   private go(p: Phase) { this.phase = p; this.s = 0; }
   /** fires once per phase when the clock passes `at` */
@@ -151,10 +197,13 @@ export class Finale {
     if (s > 0.5 && s < 3.2) { const m = M.pos.clone().add(V(0, 1, 0).applyQuaternion(M.free!)), k = s - 0.5; this.shot = { eye: V(m.x - 1.7 - k * 0.3, m.y + 2.0 + k * k * 1.5, m.z + 2.3 + k * 0.5), at: m, fov: 58 }; this.exposure = 0.75; this.clear = 0.6; }
     if (s > 3.2) { M.free = null; M.root.visible = false; this.shot = null; this.exposure = null; this.clear = 1; this.go('dark'); }
   }
-  /** nobody left: the lamps go out from the top, as if somebody were closing up */
+  /** nobody left: the lamps go out from the top, then the whole sky, fog and gondola bulb die into pitch black */
   private dark(dt: number) {
     const s = this.s, from = 1.8; this.darkT += dt; this.litTop = s < from ? 999 : 58 - (s - from) * 9.2;
     if (this.once('tell', from - 0.25)) this.audio.cue('dead', V(0, ROOF_Y, 0)); for (let i = 0; i < 8; i++) if (this.once('k' + i, from + 0.1 + i * 1.02)) this.audio.cue('dead', V(this.dock.x, 48 - i * 9, 0));
+    this.blackout = S01(3.8, 12.2, s);
+    this.lamp = Math.max(0, 1 - S01(4.2, 11.4, s));
+    this.audio.still = S01(3.0, 11.5, s);
     this.aim = s > 0.5 && s < 4.6 ? V(this.dock.x + 1.5, 45 - Math.max(0, s - 2.5) * 5, 0) : null; this.pull = 2.6 * S01(0.5, 1.6, s); if (s > 4.6) this.free = true;
     this.fade = 1 - S01(11.6, 13.8, s); if (s > 14.2) this.end();
   }
@@ -189,8 +238,14 @@ export class Finale {
 
   /* ---------------------------------------------------------------- hard: with your own weight */
   private rock() {
-    const M = this.monster.body, P = M.pose, s = this.s, c = this.story.cabin.position, amp = 0.05 + 0.2 * S01(0, 2.6, s), w = s * 4.5, sw = Math.sin(w);
-    this.roll = amp * sw; this.stand = [0.5 * Math.sin(w + 0.5) * S01(0, 1, s), 0.12]; this.brace = 1; P.hang = 1; P.flail = 0; P.open = 0.6 + 0.4 * Math.sin(s * 11); this.mood = 'mad'; M.gripK = [1, 1];
+    const M = this.monster.body, P = M.pose, s = this.s, cab = this.story.cabin, c = cab.position, amp = 0.05 + 0.2 * S01(0, 2.6, s), w = s * 4.5, sw = Math.sin(w);
+    this.free = false;
+    this.roll = amp * sw; this.sway = sw * S01(0, 0.8, s); this.stand = [0.42 * Math.sin(w + 0.5) * S01(0, 1, s), 0.14]; this.brace = 1;
+    // real two-handed grip on the gondola's steel waist rails (left/right sides in cabin local space)
+    cab.updateMatrixWorld(true);
+    this.leftGrip = (this.leftGrip ?? V(0, 0, 0)).set(-0.74, 0.92, -0.32).applyMatrix4(cab.matrixWorld);
+    this.rightGrip = (this.rightGrip ?? V(0, 0, 0)).set(0.74, 0.92, -0.32).applyMatrix4(cab.matrixWorld);
+    P.hang = 1; P.flail = 0; P.open = 0.6 + 0.4 * Math.sin(s * 11); this.mood = 'mad'; M.gripK = [1, 1];
     this.hang(UP - LIFT + 0.1); M.pos.x -= sw * amp * 2.3; M.free = (M.free ?? new THREE.Quaternion()).setFromEuler(new THREE.Euler(0, 0, -this.roll * 2.0)); this.hold(0.3, 0.3, 0.34);
     if (Math.floor(w / Math.PI) !== Math.floor((w - 4.5 / 60) / Math.PI)) { this.audio.cue('creak', c); this.shake = Math.max(this.shake, 0.3); if (s > 1) this.audio.cue('shove', c); }
     if (s > 1.0 && s < 3.0) this.shot = { eye: V(c.x + 4.4, c.y + 0.35, c.z - 4.7), at: V(c.x - 0.1, c.y + 0.4, c.z - 0.5), fov: 45 }; else this.shot = null;
@@ -198,13 +253,16 @@ export class Finale {
     if (s > 4.0) { M.free = null; this.go('stomp'); }
   }
   private stomp() {
-    const M = this.monster.body, P = M.pose, s = this.s, e = this.edge(), last = STOMPS[STOMPS.length - 1][0]; this.shot = null; this.exposure = null; this.roll *= 0.94; this.brace = 0.7; P.hang = 1; P.flail = 0;
+    const M = this.monster.body, P = M.pose, s = this.s, e = this.edge(), cab = this.story.cabin, last = STOMPS[STOMPS.length - 1][0]; this.shot = null; this.exposure = null; this.roll *= 0.94; this.sway *= 0.92; this.brace = 0.75; P.hang = 1; P.flail = 0;
+    cab.updateMatrixWorld(true);
+    this.leftGrip = (this.leftGrip ?? V(0, 0, 0)).set(-0.78, 0.92, -0.58).applyMatrix4(cab.matrixWorld);
+    this.rightGrip = null;
     const left = [S01(1.62, 1.72, s), 0]; // [right hand gone, left hand gone]
     this.hang(UP - LIFT + 0.1 + 0.34 * left[0]); M.pos.x += 0.22 * left[0]; this.hold(0.3, 0.3, 0.34); M.gripK = [1, 1 - left[0]];
     let k = 0, h: 0 | 1 = 1, up = 0; for (const [at, hand] of STOMPS) { const u = s - at; if (u > -0.36 && u < 0.16) { h = hand; k = S01(-0.36, -0.2, u) * (1 - S01(0.08, 0.16, u)); up = u < 0 ? S01(-0.36, -0.16, u) * (1 - S01(-0.1, 0, u)) * 0.52 : 0; } if (this.once('h' + at, at)) { this.audio.cue('stomp', e); this.audio.say(at === last ? 'mad2' : at > 2 ? 'gargle' : 'hurt', 1.1, 0.95 + Math.random() * 0.3); this.shake = 1.1; this.sagV -= 0.8; this.tiltV -= 0.12; } }
     const next = STOMPS.find(([at]) => s < at + 0.16), hand = next ? next[1] : 0; if (k === 0) h = hand; const g = M.grip[h]; this.leg = { k, at: V(g.x, g.y + 0.06 + up, g.z + 0.02) };
     this.stand = [h ? -0.34 : 0.22, -0.4]; this.aim = V(e.x + (h ? -0.24 : 0.24), e.y + 0.05, e.z + 0.02); this.pull = 7; P.open = 0.9; this.mood = 'mute';
-    if (s > last + 0.1) { this.leg = null; this.p0.copy(M.pos); this.vel.set(0.5, -0.4, -0.35); this.audio.say('fall', 1.35); this.sagV = 1.6; this.tiltV = 0.5; this.go('below'); }
+    if (s > last + 0.1) { this.leg = null; this.leftGrip = this.rightGrip = null; this.p0.copy(M.pos); this.vel.set(0.5, -0.4, -0.35); this.audio.say('fall', 1.35); this.sagV = 1.6; this.tiltV = 0.5; this.go('below'); }
   }
   private falling(dt: number) {
     const M = this.monster.body, P = M.pose, s = this.s, c = this.story.cabin.position; P.hang = 0; P.shield = 0; P.flail = 1; P.open = this.phase === 'below' ? 0.7 : 0.75 + 0.25 * Math.sin(this.t * 13); M.gripK = [0, 0]; const q = M.free ?? (M.free = new THREE.Quaternion()); this.roll *= 0.95; this.brace *= 0.95;

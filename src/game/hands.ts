@@ -56,7 +56,7 @@ export class ViewHands {
   constructor(props: Props, geo: HumanGeometry, gun: GunModel) {
     this.cloth = props.looseMaterial({ NOFLASH: '', CLOTH: '' });
     const mesh = (g: THREE.BufferGeometry, p: THREE.Object3D) => { const o = new THREE.Mesh(g, this.cloth); o.frustumCulled = false; p.add(o); return o; };
-    this.torch = new Torch(props, true); this.torchG.add(this.torch.group); this.alarm = new Alarm(props); this.torchG.add(this.alarm.group); mesh(geo.grip, this.torchG);
+    this.torch = new Torch(props, true); this.torchG.add(this.torch.group); this.alarm = new Alarm(props); this.alarm.group.position.set(0.008, 0.012, -0.015); this.torchG.add(this.alarm.group); mesh(geo.grip, this.torchG);
     this.reach = mesh(geo.reach, this.group); this.group.add(this.torchG);
     this.onGun = mesh(geo.grip, gun.group); this.onGun.position.set(-0.075, -0.035, -0.02); this.onGun.scale.setScalar(0.86); this.onGun.rotation.set(0.1, 0.12, 0.15);
     this.onGrip = mesh(geo.gripR, gun.group); this.onGrip.position.set(0, -0.088, 0.12); this.onGrip.rotation.set(1.02, 0, 0);

@@ -102,7 +102,7 @@ export class Platform {
     const x0 = PF.x0, x1 = PF.x1, z0 = PF.z0, zE = 57.6, t = PF.slab, rec = 0.14;
     const seg = 24;
     for (let i = 0; i < seg; i++) {
-      const za = mix(z0, 59.2, i / seg), zb = mix(z0, 59.2, (i + 1) / seg);
+      const za = mix(z0, 59.0, i / seg), zb = mix(z0, 59.0, (i + 1) / seg);
       w.face([[x1 - 0.004, -t, zb], [x1 - 0.004, -t, za], [x1 - 0.004, -0.1, za], [x1 - 0.004, -0.1, zb]]);
       w.face([[x0 + 0.004, -t, za], [x0 + 0.004, -t, zb], [x0 + 0.004, -0.1, zb], [x0 + 0.004, -0.1, za]]);
       w.face([[x0, -t, za], [x1, -t, za], [x1, -t, zb], [x0, -t, zb]], [0, 0, 0.35, 0]);
@@ -181,22 +181,37 @@ export class Platform {
     const nx = 300, z0 = 57, t = PF.slab, x0 = PF.x0 + 0.1, x1 = PF.x1 - 0.13;
     const rings = 16;
     let pTop: number[] | null = null, pF: number[] | null = null;
+    let pBack = -1, pBot = -1;
+    let zBot0 = 59.0, zBot1 = 59.0, zTop0 = 59.0, zTop1 = 59.0;
     for (let i = 0; i <= nx; i++) {
       const x = mix(x0, x1, i / nx), ze = endLine(x);
       const col = [top.vert(x, 0, z0, [0, 0, 1, 0]), top.vert(x, 0, ze - 0.25, [0, 0, 1, 0]), top.vert(x, -0.008 - 0.012 * Math.abs(noise3(x * 9, 1, 1)), ze, [0, 0, 1, 0])];
       if (pTop) for (let k = 0; k < 2; k++) top.quad(pTop[k], pTop[k + 1], col[k + 1], col[k]);
       pTop = col;
       const fr: number[] = [];
+      let zBot = ze;
       for (let k = 0; k <= rings; k++) {
         const q = k / rings, y = -0.01 - (t - 0.01) * q;
         const bulge = 0.10 * fbm3(x * 2.3, y * 5, 6, 4) + 0.035 * noise3(x * 11, y * 13, 2) + 0.012 * noise3(x * 34, y * 34, 3) - 0.10 * q * q + 0.05 * Math.sin(q * 3.1);
-        fr.push(f.vert(x, y, ze + bulge * smooth(0, 0.08, q), [1, 0, 0.95 - 0.4 * q, 0.1]));
+        const z = ze + bulge * smooth(0, 0.08, q);
+        if (k === rings) zBot = z;
+        fr.push(f.vert(x, y, z, [1, 0, 0.95 - 0.4 * q, 0.1]));
       }
       if (pF) for (let k = 0; k < rings; k++) f.quad(pF[k], pF[k + 1], fr[k + 1], fr[k]);
       pF = fr;
+      // watertight underside strip from z=59.0 straight to the exact jagged fracture bottom edge (normal strictly down)
+      const back = f.vert(x, -t, 59.0, [0, 0, 0.35, 0]);
+      const bot = f.vert(x, -t, zBot, [0.4, 0, 0.35, 0]);
+      if (pBack >= 0) f.quad(pBack, back, bot, pBot);
+      pBack = back; pBot = bot;
+      if (i === 0) { zTop0 = ze; zBot0 = zBot; }
+      if (i === nx) { zTop1 = ze; zBot1 = zBot; }
     }
-    // underside behind the fracture
-    f.face([[PF.x0, -t, 59], [PF.x1, -t, 59], [PF.x1, -t, 60.6], [PF.x0, -t, 60.6]], [0.4, 0, 0.35, 0]);
+    // close side caps at x0 (-x) and x1 (+x) and the thin slab-to-fracture lip at z=59.0 (+z)
+    f.face([[x0, -t, 59.0], [x0, -t, zBot0], [x0, -0.01, zTop0], [x0, -0.01, 59.0]], [0, 0, 0.6, 0]);
+    f.face([[x1, -t, zBot1], [x1, -t, 59.0], [x1, -0.01, 59.0], [x1, -0.01, zTop1]], [0, 0, 0.6, 0]);
+    f.face([[PF.x0, -t, 59.0], [x0, -t, 59.0], [x0, -0.1, 59.0], [PF.x0, -0.1, 59.0]], [0, 0, 0.6, 0]);
+    f.face([[x1, -t, 59.0], [PF.x1, -t, 59.0], [PF.x1, -0.1, 59.0], [x1, -0.1, 59.0]], [0, 0, 0.6, 0]);
     this.add(top.build(), this.ground, false);
     this.add(f.build(), this.concrete);
     // starter bars torn out of the slab, two layers
@@ -384,14 +399,28 @@ export class Platform {
     w.box(x0, x1, 0, h, z0, z1, [0.05, 0, 1, 0], 'y-x+');
     // east face with the door recess
     const fx = (za: number, zb: number, ya: number, yb: number, x: number, ao = 1) => w.face([[x, ya, zb], [x, ya, za], [x, yb, za], [x, yb, zb]], [0.05, 0, ao, 0]);
+    // dark enclosed interior behind the walls and door recess so cracks never reveal the building behind
+    const ix0 = x0 + 0.12, ix1 = x1 - 0.12, iz0 = z0 + 0.12, iz1 = z1 - 0.12, dark: [number, number, number, number] = [0.05, 0, 0.08, 0];
+    w.face([[ix0, 0, iz0], [ix0, 0, iz1], [ix0, h, iz1], [ix0, h, iz0]], dark); // inner west wall (+x)
+    w.face([[ix0, 0, iz1], [ix1, 0, iz1], [ix1, h, iz1], [ix0, h, iz1]], dark); // inner south wall (-z)
+    w.face([[ix1, 0, iz0], [ix0, 0, iz0], [ix0, h, iz0], [ix1, h, iz0]], dark); // inner north wall (+z)
+    w.face([[ix0, h - 0.02, iz0], [ix1, h - 0.02, iz0], [ix1, h - 0.02, iz1], [ix0, h - 0.02, iz1]], dark); // inner ceiling (-y)
+    w.face([[ix0, 0.01, iz1], [ix1, 0.01, iz1], [ix1, 0.01, iz0], [ix0, 0.01, iz0]], dark); // inner floor (+y)
+    // recessed interior backplate right behind the doorway opening (faces +x)
+    fx(dz0 - 0.05, dz1 + 0.05, 0, dh + 0.05, x1 - 0.122, 0.06);
     fx(z0, dz0, 0, h, x1); fx(dz1, z1, 0, h, x1); fx(dz0, dz1, dh, h, x1);
-    w.face([[x1 - 0.12, 0, dz0], [x1, 0, dz0], [x1, dh, dz0], [x1 - 0.12, dh, dz0]], [0.05, 0, 0.7, 0]);
-    w.face([[x1, 0, dz1], [x1 - 0.12, 0, dz1], [x1 - 0.12, dh, dz1], [x1, dh, dz1]], [0.05, 0, 0.7, 0]);
-    w.face([[x1 - 0.12, dh, dz0], [x1, dh, dz0], [x1, dh, dz1], [x1 - 0.12, dh, dz1]], [0.05, 0, 0.6, 0]);
+    w.face([[x1 - 0.125, 0, dz0], [x1, 0, dz0], [x1, dh, dz0], [x1 - 0.125, dh, dz0]], [0.05, 0, 0.7, 0]);
+    w.face([[x1, 0, dz1], [x1 - 0.125, 0, dz1], [x1 - 0.125, dh, dz1], [x1, dh, dz1]], [0.05, 0, 0.7, 0]);
+    w.face([[x1 - 0.125, dh, dz0], [x1, dh, dz0], [x1, dh, dz1], [x1 - 0.125, dh, dz1]], [0.05, 0, 0.6, 0]);
     w.box(x0 - 0.22, x1 + 0.35, h, h + 0.14, z0 - 0.22, z1 + 0.22, [0.1, 0, 0.95, 0.1]);
     w.box(x1, x1 + 0.7, 0, 0.09, dz0 - 0.25, dz1 + 0.25, [0.25, 0, 0.9, 0.3], 'y-');
     this.add(w.build(), this.wallish);
     const s = new SimpleAccum(), X = x1 - 0.1;
+    // steel door frame / stop strips sealing the perimeter cracks
+    s.box(X - 0.025, X + 0.028, 0, dh, dz0, dz0 + 0.036, STEEL);
+    s.box(X - 0.025, X + 0.028, 0, dh, dz1 - 0.036, dz1, STEEL);
+    s.box(X - 0.025, X + 0.028, dh - 0.022, dh + 0.005, dz0, dz1, STEEL);
+    s.box(X - 0.025, X + 0.03, 0, 0.022, dz0, dz1, STEEL);
     s.box(X - 0.02, X + 0.02, 0.015, dh - 0.01, dz0 + 0.03, dz1 - 0.03, PAINTED);
     for (const [a, b] of [[0.25, 0.95], [1.1, 1.85]]) {
       s.box(X + 0.02, X + 0.028, a, a + 0.02, dz0 + 0.14, dz1 - 0.14, PAINTED); s.box(X + 0.02, X + 0.028, b - 0.02, b, dz0 + 0.14, dz1 - 0.14, PAINTED);

@@ -191,7 +191,7 @@ void main(){
   float jl = 1.0 - smoothstep(0.004, 0.010 + fw, min(jq.x, jq.y) + 0.004 * (sml - 0.5));
   float ck = abs(fbm2f(p * 0.62 + 71.0) - 0.5) / (0.62 + fw * 30.0);
   float crack = (1.0 - smoothstep(0.0016, 0.0042 + fw * 0.6, ck)) * smoothstep(0.45, 0.62, n2f(p * 0.31 + 3.0));
-  crack *= step(0.55, max(-p.x, 22.0 - p.y) * 0.4);
+  crack *= smoothstep(0.40, 0.72, max(-p.x, 22.0 - p.y) * 0.4);
   float dk = max(jl, crack);
   alb *= 1.0 - 0.72 * dk;
   vec3 T = vec3(1,0,0), B = vec3(0,0,1);
@@ -290,7 +290,7 @@ void main(){
     col = cR * (e + alb * (0.30 + 0.10 * Nn.y)) * ao;
   }
   #elif defined(DYNPROP)
-  if (vF.w > -0.5) col = dynLight(vW, Nn, V, alb, rough, f0, vL0, vL1, vF, 0.0) * ao + alb * 0.0012;
+  if (vF.w > -0.5) col = dynLight(vW, Nn, V, alb, rough, f0, vL0, vL1, vF, 0.0) * ao + alb * 0.0012 * (1.0 - uBlackout);
   else col += lampLight(vW, Nn, V, alb, rough, f0) * mix(1.0, ao, 0.6);
   #else
   col += lampLight(vW, Nn, V, alb, rough, f0) * mix(1.0, ao, 0.6);

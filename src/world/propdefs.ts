@@ -74,9 +74,18 @@ function build(): PropDef[] {
   /* seating */
   add({ name: 'chair', label: '木椅', mass: 4.5, rest: 0.43, sound: 'wood', cols: [{ k: 'box', h: [0.2, 0.225, 0.2], at: [0, -0.205, 0] }, { k: 'box', h: [0.2, 0.2, 0.014], at: [0, 0.23, -0.185] }], cap: 700, geo: make((s) => {
     const m = T(0, -0.43, 0), q = 0.012;
-    for (const x of [-0.185, 0.185]) { s.box(x - q, x + q, 0, 0.44, 0.17, 0.194, GREEN, m); s.box(x - q, x + q, 0, 0.86, -0.2, -0.176, GREEN, m); s.box(x - q, x + q, 0.14, 0.158, -0.18, 0.18, GREEN, m); s.box(x - q, x + q, 0.415, 0.437, -0.18, 0.18, GREEN, m); }
+    for (const x of [-0.185, 0.185]) {
+      s.box(x - q, x + q, 0.018, 0.44, 0.17, 0.194, GREEN, m); s.box(x - q, x + q, 0.018, 0.86, -0.2, -0.176, GREEN, m);
+      s.box(x - q - 0.002, x + q + 0.002, 0, 0.018, 0.168, 0.196, BLACK, m); s.box(x - q - 0.002, x + q + 0.002, 0, 0.018, -0.202, -0.174, BLACK, m);
+      s.box(x - q, x + q, 0.14, 0.158, -0.18, 0.18, GREEN, m); s.box(x - q, x + q, 0.415, 0.437, -0.18, 0.18, GREEN, m);
+    }
     s.box(-0.185, 0.185, 0.415, 0.437, 0.17, 0.194, GREEN, m); s.box(-0.185, 0.185, 0.415, 0.437, -0.2, -0.176, GREEN, m);
-    s.box(-0.205, 0.205, 0.437, 0.455, -0.19, 0.215, WOOD, m); s.box(-0.2, 0.2, 0.67, 0.75, -0.178, -0.165, WOOD, m); s.box(-0.2, 0.2, 0.78, 0.86, -0.178, -0.165, WOOD, m);
+    s.box(-0.185, 0.185, 0.14, 0.156, -0.196, -0.18, GREEN, m);
+    // seat with rounded front bullnose and slatted plywood backrest
+    s.box(-0.208, 0.208, 0.437, 0.459, -0.192, 0.208, WOOD, m);
+    s.add(cyl(0.011, 0.011, 0.416, 12).rotateZ(Math.PI / 2), WOOD, T(0, 0.018, 0.208));
+    s.box(-0.202, 0.202, 0.66, 0.745, -0.178, -0.162, WOOD, m); s.box(-0.202, 0.202, 0.775, 0.86, -0.178, -0.162, WOOD, m);
+    for (const x of [-0.185, 0.185]) for (const y of [0.7, 0.82]) s.add(cyl(0.004, 0.004, 0.006, 8).rotateX(Math.PI / 2), STEEL, T(x, y - 0.43, -0.159));
   }) });
   add({ name: 'stool', label: '圆凳', mass: 3, rest: 0.24, sound: 'wood', cols: [{ k: 'cyl', r: 0.17, hh: 0.23, at: [0, -0.01, 0] }], geo: make((s) => {
     s.add(cyl(0.165, 0.165, 0.032, 28), { color: [0.12, 0.225, 0.2], rough: 0.35, f0: 0.05 }, T(0, 0.205, 0));
@@ -137,8 +146,14 @@ function build(): PropDef[] {
     for (const x of [-0.17, 0.13]) s.box(x, x + 0.04, -0.02, 0.03, 0.2, 0.21, STEEL); s.wire([V(-0.07, 0, 0.2), V(-0.05, 0, 0.245), V(0.05, 0, 0.245), V(0.07, 0, 0.2)], 0.009, DARKWOOD, 16, 6);
   }) });
   add({ name: 'drum', label: '油桶', mass: 26, rest: 0.43, sound: 'metal', cols: [{ k: 'cyl', r: 0.292, hh: 0.43 }], cap: 80, geo: make((s) => {
-    const c: Look = { color: [0.105, 0.15, 0.135], rough: 0.5, f0: 0.1, rust: 1 }; s.add(cyl(0.288, 0.288, 0.86, 32, true), c); for (const y of [-0.42, 0.41]) s.add(cyl(0.283, 0.283, 0.01, 32), { ...c, color: [0.09, 0.115, 0.105] }, T(0, y, 0));
-    for (const y of [-0.425, -0.145, 0.145, 0.425]) s.add(new THREE.TorusGeometry(0.289, 0.009, 6, 34).rotateX(Math.PI / 2), STEEL, T(0, y, 0)); s.add(cyl(0.028, 0.028, 0.02, 12), STEEL, T(0.17, 0.42, 0));
+    const c: Look = { color: [0.105, 0.15, 0.135], rough: 0.5, f0: 0.1, rust: 1 };
+    const band: Look = { color: [0.32, 0.25, 0.10], rough: 0.6, f0: 0.06, rust: 0.85 };
+    s.add(cyl(0.288, 0.288, 0.86, 36, true), c);
+    s.add(cyl(0.290, 0.290, 0.26, 36, true), band);
+    for (const y of [-0.42, 0.41]) s.add(cyl(0.283, 0.283, 0.012, 36), { ...c, color: [0.09, 0.115, 0.105] }, T(0, y, 0));
+    for (const y of [-0.425, -0.145, 0.145, 0.425]) s.add(new THREE.TorusGeometry(0.290, 0.011, 8, 38).rotateX(Math.PI / 2), STEEL, T(0, y, 0));
+    s.add(cyl(0.032, 0.032, 0.024, 14), STEEL, T(0.17, 0.422, 0)); s.add(cyl(0.026, 0.026, 0.03, 10), BLACK, T(0.17, 0.426, 0));
+    s.add(cyl(0.016, 0.016, 0.02, 12), STEEL, T(-0.19, 0.42, 0));
   }) });
   /* household */
   add({ name: 'bucket', label: '铁桶', mass: 1.6, rest: 0.13, small: true, sound: 'tin', cols: [{ k: 'cyl', r: 0.135, hh: 0.13 }], geo: make((s) => {
@@ -186,10 +201,53 @@ function build(): PropDef[] {
   add({ name: 'mannequin', label: '人台', mass: 9, rest: 0.86, sound: 'soft', cols: [{ k: 'box', h: [0.17, 0.42, 0.11], at: [0, 0.34, 0] }, { k: 'cyl', r: 0.17, hh: 0.42, at: [0, -0.44, 0] }], cap: 120, geo: make((s) => dummy(s)) });
   add({ name: 'earman', label: '人台', mass: 9, rest: 0.86, sound: 'soft', cols: [{ k: 'box', h: [0.17, 0.42, 0.11], at: [0, 0.34, 0] }, { k: 'cyl', r: 0.17, hh: 0.42, at: [0, -0.44, 0] }], cap: 4, geo: make((s) => dummy(s, true)) });
   add({ name: 'tire', label: '旧轮胎', mass: 9, rest: 0.09, sound: 'soft', cols: [{ k: 'cyl', r: 0.31, hh: 0.09 }], cap: 60, geo: make((s) => {
-    const g = new THREE.TorusGeometry(0.225, 0.088, 14, 44).rotateX(Math.PI / 2); s.add(g, { color: [0.022, 0.023, 0.022], rough: 0.85 }); for (let i = 0; i < 36; i++) { const a = (i / 36) * 6.283; s.box(-0.008, 0.008, -0.06, 0.06, 0.305, 0.318, { color: [0.018, 0.019, 0.018], rough: 0.9 }, new THREE.Matrix4().makeRotationY(a)); }
+    const rubber: Look = { color: [0.028, 0.029, 0.027], rough: 0.86, f0: 0.04 };
+    const side: Look = { color: [0.036, 0.035, 0.032], rough: 0.88, f0: 0.035 };
+    const tread: Look = { color: [0.019, 0.020, 0.019], rough: 0.92, f0: 0.03 };
+    // profiled radial tire carcass via LatheGeometry (bead lip -> bulged sidewall -> shoulder -> flat crown with 3 rain grooves)
+    const prof: [number, number][] = [
+      [0.168, -0.068], [0.164, -0.062], [0.176, -0.058], [0.184, -0.068],
+      [0.215, -0.082], [0.252, -0.092], [0.278, -0.090], [0.296, -0.080], [0.306, -0.065],
+      [0.309, -0.046], [0.309, -0.030], [0.297, -0.027], [0.297, -0.019], [0.311, -0.016],
+      [0.311, -0.004], [0.297, -0.002], [0.297, 0.002], [0.311, 0.004],
+      [0.311, 0.016], [0.297, 0.019], [0.297, 0.027], [0.309, 0.030], [0.309, 0.046],
+      [0.306, 0.065], [0.296, 0.080], [0.278, 0.090], [0.252, 0.092], [0.215, 0.082],
+      [0.184, 0.068], [0.176, 0.058], [0.164, 0.062], [0.168, 0.068],
+      [0.168, 0.060], [0.178, 0.048], [0.228, 0.062], [0.272, 0.056],
+      [0.276, 0.0], [0.272, -0.056], [0.228, -0.062], [0.178, -0.048], [0.168, -0.060], [0.168, -0.068],
+    ];
+    s.add(new THREE.LatheGeometry(prof.map(([r, y]) => new THREE.Vector2(r, y)), 48), rubber);
+    // raised rim protector ridge & dusty sidewall wear band on both sides
+    for (const q of [-1, 1]) {
+      s.add(new THREE.TorusGeometry(0.188, 0.006, 8, 40).rotateX(Math.PI / 2), side, T(0, q * 0.070, 0));
+      s.add(new THREE.TorusGeometry(0.242, 0.0035, 6, 44).rotateX(Math.PI / 2), side, T(0, q * 0.091, 0));
+    }
+    // angled herringbone shoulder lugs and center tread blocks
+    const N = 34;
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2, m = new THREE.Matrix4().makeRotationY(a);
+      for (const q of [-1, 1]) {
+        const lm = m.clone().multiply(new THREE.Matrix4().makeTranslation(0, q * 0.053, 0.304).multiply(new THREE.Matrix4().makeRotationY(q * 0.32)));
+        s.box(-0.017, 0.017, -0.016, 0.016, -0.003, 0.008, tread, lm);
+        const cm = m.clone().multiply(new THREE.Matrix4().makeTranslation(0, q * 0.022, 0.307).multiply(new THREE.Matrix4().makeRotationY(-q * 0.24)));
+        s.box(-0.014, 0.014, -0.009, 0.009, -0.002, 0.006, tread, cm);
+      }
+      // alternating slight sidewall buttress ribs
+      if (i % 2 === 0) for (const q of [-1, 1]) {
+        const bm = m.clone().multiply(new THREE.Matrix4().makeTranslation(0, q * 0.080, 0.289).multiply(new THREE.Matrix4().makeRotationX(q * 0.72)));
+        s.box(-0.010, 0.010, -0.010, 0.010, -0.003, 0.004, side, bm);
+      }
+    }
   }) });
   add({ name: 'cone', label: '路锥', mass: 2.4, rest: 0.2, sound: 'soft', cols: [{ k: 'cyl', r: 0.11, hh: 0.22 }], cap: 60, geo: make((s) => {
-    const o: Look = { color: [0.42, 0.085, 0.018], rough: 0.55, f0: 0.04 }; s.box(-0.16, 0.16, -0.2, -0.178, -0.16, 0.16, o); s.add(cyl(0.115, 0.025, 0.46, 26), o, T(0, 0.05, 0)); s.add(cyl(0.0855, 0.063, 0.1, 26), ENAMEL, T(0, 0.045, 0));
+    const o: Look = { color: [0.42, 0.085, 0.018], rough: 0.55, f0: 0.04 };
+    s.box(-0.165, 0.165, -0.2, -0.178, -0.165, 0.165, { color: [0.04, 0.04, 0.04], rough: 0.85 });
+    s.box(-0.145, 0.145, -0.178, -0.168, -0.145, 0.145, o);
+    s.add(cyl(0.116, 0.026, 0.45, 30), o, T(0, 0.055, 0));
+    s.add(new THREE.TorusGeometry(0.026, 0.005, 8, 20).rotateX(Math.PI / 2), o, T(0, 0.278, 0));
+    // dual reflective collars
+    s.add(cyl(0.088, 0.072, 0.078, 30), ENAMEL, T(0, 0.01, 0));
+    s.add(cyl(0.064, 0.052, 0.056, 30), ENAMEL, T(0, 0.135, 0));
   }) });
   /* story */
   for (const [name, label, c] of [['balloonR', '红气球', [0.46, 0.018, 0.014]], ['balloonY', '黄气球', [0.62, 0.40, 0.012]], ['balloonB', '蓝气球', [0.016, 0.060, 0.46]]] as const)

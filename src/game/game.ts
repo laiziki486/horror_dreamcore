@@ -14,15 +14,17 @@ import lightRGB from '../assets/bake/light_rgb.png';
 import lightA from '../assets/bake/light_a.png';
 import { Building, makeFacadeMap } from '../world/building';
 import { LM_SIZE, MODULES, type Solid } from '../world/modules';
-import { PLACES, PLATFORM, REF_CAMERA, ROOF_Y, storeyOf, backInfo, cellInfo, bayIndexAt, rowAt, BAYS } from '../world/layout';
+import { PLACES, PLATFORM, REF_CAMERA, ROOF_Y, storeyOf, backInfo, cellInfo, bayIndexAt, rowAt, rowY, BAYS } from '../world/layout';
 import { mulberry } from '../world/noise';
 import { LAMP, Platform } from '../world/platform';
 import { Pipeline, renderLampShadow, type Quality } from '../render/pipeline';
 import { Player } from './player';
 import { Soundscape } from './audio';
 import { Doors, type Door } from './doors';
-import { Props } from './props';
+import { Props, type Prop } from './props';
+import { Wardrobes, type Wardrobe } from './wardrobes';
 import { PROPS } from '../world/propdefs';
+import { rayBox } from './doors';
 import { Nav } from './nav';
 import { Monster } from './monster';
 import { GravGun, GunModel } from './gravgun';
@@ -44,7 +46,16 @@ export const QUALITY: Record<QualityName, Quality & { dpr: number }> = {
   ultra: { samples: 4, fogSteps: 40, ao: true, scale: 1, dpr: 2 },
 };
 
-export type Overlay = { kind: 'note'; note: Note } | { kind: 'keypad' } | { kind: 'log' } | { kind: 'gun' } | null;
+export type Overlay = { kind: 'note'; note: Note } | { kind: 'keypad' } | { kind: 'log' } | { kind: 'gun' } | { kind: 'respawn' } | { kind: 'console' } | { kind: 'debug' } | null;
+export interface DebugInfo {
+  player: { x: number; y: number; z: number; floor: number; row: number; bay: number; hidden: boolean; sneaking: boolean };
+  monster: { alive: boolean; state: string; x: number; y: number; z: number; floor: number; dist: number; wall: number; vertical: boolean };
+  diff: Diff;
+  mode: Mode;
+  installed: number;
+  gateOpen: number;
+}
+export type DebugAction = 'end-quiet' | 'end-normal' | 'end-true' | 'jump-rock' | 'jump-void' | 'jump-field' | 'warp-roof' | 'warp-gate' | 'warp-entry' | 'give-fuses' | 'give-gun' | 'summon-monster' | 'relocate-monster';
 export interface GameState {
   phase: 'loading' | 'menu' | 'play' | 'ended';
   /** a run is in progress behind the menu */
@@ -56,6 +67,7 @@ export interface GameState {
   floor: number;
   indoor: boolean;
   flying: boolean;
+  hiding: boolean;
   overlay: Overlay;
   diff: Diff;
   gun: boolean;
@@ -63,15 +75,27 @@ export interface GameState {
   buzzers: number;
   /** free to walk inside a cutscene (epilogue) */
   walk: boolean;
-  result: { ending: EndingId; time: number; deaths: number } | null;
+  result: { ending: EndingId; time: number; deaths: number; preview?: boolean } | null;
   /** the last ride is playing: no HUD */
   cine: boolean;
   view: 'fp' | 'tp';
 }
 /** values that change every frame go straight to the HUD, not through React state */
+export interface RhythmState {
+  active: boolean;
+  cursor: number;
+  zoneStart: number;
+  zoneEnd: number;
+  progress: number;
+  timeLeft: number;
+  flash: 'hit' | 'miss' | null;
+}
 export interface Frame {
   stamina: number; exhausted: boolean; noise: number; prompt: string | null;
   gun: 'none' | 'idle' | 'ready' | 'held';
+  carrying: boolean;
+  hiding: boolean;
+  rhythm: RhythmState | null;
 }
 
 const wait = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -85,14 +109,26 @@ export class Game {
   pipeline!: Pipeline;
   building!: Building;
   platform!: Platform;
-  state: GameState = { phase: 'loading', running: false, mode: 'story', locked: false, photo: false, flash: false, floor: 0, indoor: false, flying: false, overlay: null, diff: 'normal', gun: false, buzzers: 0, walk: false, result: null, cine: false, view: 'fp' };
+  state: GameState = { phase: 'loading', running: false, mode: 'story', locked: false, photo: false, flash: false, floor: 0, indoor: false, flying: false, hiding: false, overlay: null, diff: 'normal', gun: false, buzzers: 0, walk: false, result: null, cine: false, view: 'fp' };
   onCaption: (t: string) => void = () => {};
   finale!: Finale; human!: Human; hands!: ViewHands;
   private tpGun!: GunModel; private tpTorch!: Torch; private tpK = 0; private eyeP = new THREE.Vector3(); private eyeQ = new THREE.Quaternion(); private bodyLight = new Float32Array(12);
   private relock = false; private muffle = 0; private muffleT = 0; private earT = 0;
   onFrame: (f: Frame) => void = () => {};
   onMessage: (t: string, long: boolean) => void = () => {};
-  doors!: Doors; props!: Props; nav!: Nav; monster!: Monster; gun!: GravGun; story!: Story;
+  doors!: Doors; props!: Props; wardrobes!: Wardrobes; nav!: Nav; monster!: Monster; gun!: GravGun; story!: Story;
+  /** bare-hand held prop when the gravity gun isn't owned */
+  private handProp: Prop | null = null;
+  private handTarget: Prop | null = null;
+  private handPrompt: string | null = null;
+  /** currently entered hiding wardrobe */
+  private hidingIn: Wardrobe | null = null;
+  private hideFocus: Wardrobe | null = null;
+  private hideDoorCloseT = 0;
+  /** hard-mode 10s breath-hold rhythm mini-game while the monster waits outside the wardrobe */
+  private rhythm: { active: boolean; cursor: number; dir: number; zoneStart: number; zoneEnd: number; progress: number; timeLeft: number; flash: 'hit' | 'miss' | null; flashT: number; speed: number } | null = null;
+  /** debug mode stays locked until admin password is entered in the ~ console */
+  private debugUnlocked = false;
   gentle = false; private dream!: Dream; private dust!: Dust; private alarmT = 0; private nod = 0; private hidden: [THREE.Object3D, boolean][] = []; private shake = 0;
   private deaths = 0; 
   private scareT = -1; private fear = 0; private hurt = 0; private expectUnlock = false; private met = false;
@@ -129,7 +165,7 @@ export class Game {
       uLampPos: { value: LAMP.pos.clone() }, uLampDir: { value: LAMP.target.clone().sub(LAMP.pos).normalize() }, uLampCol: { value: new V3() },
       uShadow: { value: null }, uShadowMat: { value: new THREE.Matrix4() }, uFacadeMap: { value: null },
       tFloorD: { value: null }, tFloorN: { value: null }, tWallD: { value: null }, tWallN: { value: null }, tBrokenD: { value: null }, tBrokenN: { value: null },
-      uPower: { value: 1 }, uSpill: { value: [] }, uSpillB: { value: [] }, uSpillN: { value: 0 }, uCabPos: { value: new V3(0, -900, 0) }, uCabCol: { value: new V3() }, uDawn: { value: 0 }, uLitTop: { value: 999 }, uClear: { value: 1 }, uBeam: { value: new THREE.Vector4() }, uTwin: { value: 0 }, uDay: { value: 0 }, uBeast: { value: new THREE.Vector4(0, -99, 0, 0) },
+      uPower: { value: 1 }, uSpill: { value: [] }, uSpillB: { value: [] }, uSpillN: { value: 0 }, uCabPos: { value: new V3(0, -900, 0) }, uCabCol: { value: new V3() }, uDawn: { value: 0 }, uBlackout: { value: 0 }, uLitTop: { value: 999 }, uClear: { value: 1 }, uBeam: { value: new THREE.Vector4() }, uTwin: { value: 0 }, uDay: { value: 0 }, uBeast: { value: new THREE.Vector4(0, -99, 0, 0) },
       tPaintD: { value: null }, tPaintN: { value: null }, tScreedD: { value: null }, tScreedN: { value: null }, tDigits: { value: null },
     };
   }
@@ -204,8 +240,12 @@ export class Game {
     this.scene.add(this.platform.group, this.platform.noShadow, this.platform.roomProps);
     progress(0.86, '摆放物品'); await wait();
     await Props.load();
-    this.props = new Props(U, this.doors); this.props.init(this.platform.solids);
-    this.scene.add(this.props.group);
+    this.props = new Props(U, this.doors);
+    this.wardrobes = new Wardrobes(this.props);
+    this.wardrobes.populate(() => false, 1);
+    this.props.skipCorner = (bay, row, side) => this.wardrobes.hasRoom(bay, row, side);
+    this.props.init(this.platform.solids);
+    this.scene.add(this.props.group, this.wardrobes.group);
     this.nav = new Nav(this.doors, this.platform.solids);
     progress(0.89, '它在长出耳朵'); await wait();
     this.monster = new Monster(U, this.nav, this.doors, this.props, {
@@ -213,7 +253,10 @@ export class Game {
       caught: () => this.caught(),
       died: () => { this.onMessage('它掉下去了。很久都没有听见落地的声音。', true); },
       collect: (x, y, z, out) => this.solidsAt(x, y, z, out),
+      yank: () => this.yankOut(),
+      wardrobeArrive: (seen) => this.onWardrobeArrive(seen),
     });
+    this.monster.gateClosed = () => this.story.mode === 'story' && this.story.gateOpen < 0.5;
     this.scene.add(this.monster.body.root);
     this.gun = new GravGun(this.props, this.doors, () => (this.monster.alive ? this.monster : null));
     this.gun.onSound = (k) => this.audio.gun(k);
@@ -230,7 +273,7 @@ export class Game {
         // breaking in is heard everywhere: it knows the room and will not give up before it has been there
         if (last) this.monster.lockOn(new THREE.Vector3(d.cx, d.y, d.hz + d.flip * 1.1)); else this.monster.noise(at, 22);
       },
-      relight: () => { this.doors.relight(); this.building.update(this.camera.position, true); this.props.refresh(); },
+      relight: () => { this.doors.relight(); this.building.update(this.camera.position, true); this.props.refresh(); this.wardrobes.relight(); },
       twin: (b, r, l) => this.building.setTwin(b, r, l),
       wrongCode: () => { this.audio.cue('siren', new THREE.Vector3(this.player.pos.x, this.player.pos.y + 2, this.player.pos.z)); },
       changed: () => this.set({ gun: this.gun.owned, diff: this.story.diff }),
@@ -252,6 +295,11 @@ export class Game {
     };
     this.props.onImpact = (p, k) => {
       const d = PROPS[p.type]; if (k < 0.5 || d.float) return; this.audio.impact(d.sound, p.p, Math.min(1.6, k * 0.35), d.mass);
+      if (p.thrown) {
+        p.thrown = false;
+        this.monster.investigateThrow(p.p, 20);
+        return;
+      }
       if (k > 2 && d.mass > 2) this.monster.noise(p.p, Math.min(18, 6 + d.mass * 0.7)); // small things do not carry
     };
     progress(0.91, '穿上外套'); await wait();
@@ -275,7 +323,7 @@ export class Game {
       push: (ref, dx, dz, dt) => { if (ref && typeof ref === 'object' && 'body' in ref) this.props.shove(ref as Parameters<Props['shove']>[0], dx, dz, dt); },
       flight: (on) => { this.audio.cue('flight'); this.set({ flying: on }); },
     });
-    this.finale = new Finale(this.story, this.monster, this.gun, this.player, this.audio, this.dream, (id) => this.finish(id));
+    this.finale = new Finale(this.story, this.monster, this.gun, this.player, this.audio, this.dream, (id, pv) => this.finish(id, pv));
     this.pipeline = new Pipeline(this.renderer, U, { ...QUALITY[this.quality] });
     this.resize();
     this.player.apply(this.camera);
@@ -295,6 +343,7 @@ export class Game {
     Building.collect(x, y, z, out);
     this.doors.collect(x, y, z, out);
     this.story.collect(x, y, z, out);
+    if (this.wardrobes) this.wardrobes.collect(x, y, z, out, this.hidingIn ? this.hidingIn.id : -1);
     if (loose) this.props.collect(x, y, z, 1.8, out);
   }
   private touches(s: Solid, onlyPlayer = false) {
@@ -338,44 +387,215 @@ export class Game {
     on(this.canvas, 'mousedown', (e: MouseEvent) => {
       if (this.state.phase !== 'play') return;
       if (this.state.overlay) { if (this.state.overlay.kind === 'note' || this.state.overlay.kind === 'log') this.closeOverlay(); return; }
-      if (e.button === 2) { this.gun.attract(true); return; }
+      if (e.button === 2) {
+        if (this.gun.owned) this.gun.attract(true);
+        else if (this.handProp) this.dropHand();
+        else if (this.handTarget) this.grabHand(this.handTarget);
+        return;
+      }
       if (e.button !== 0) return;
-      if (this.state.locked) this.fire(); else { this.dragging = true; this.dragMoved = 0; this.dragT = this.time; }
+      if (this.state.locked) {
+        if (this.rhythm?.active) this.tapRhythm();
+        else if (this.gun.owned) this.fire();
+        else if (this.handProp) this.throwHand();
+        else if (this.handTarget) this.grabHand(this.handTarget);
+      } else { this.dragging = true; this.dragMoved = 0; this.dragT = this.time; }
     });
     on(window, 'mouseup', (e: MouseEvent) => {
-      if (e.button === 2) this.gun.attract(false);
-      if (e.button === 0 && this.dragging) { this.dragging = false; if (this.dragMoved < 6 && this.time - this.dragT < 0.35) this.fire(); }
+      if (e.button === 2 && this.gun.owned) this.gun.attract(false);
+      if (e.button === 0 && this.dragging) {
+        this.dragging = false;
+        if (this.dragMoved < 6 && this.time - this.dragT < 0.35) {
+          if (this.rhythm?.active) this.tapRhythm();
+          else if (this.gun.owned) this.fire();
+          else if (this.handProp) this.throwHand();
+          else if (this.handTarget) this.grabHand(this.handTarget);
+        }
+      }
     });
     on(this.canvas, 'contextmenu', (e: MouseEvent) => e.preventDefault());
     on(window, 'keydown', (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      if (e.code === 'Backquote' && !e.repeat) {
+        e.preventDefault();
+        if (this.state.overlay?.kind === 'console' || this.state.overlay?.kind === 'debug') this.closeOverlay();
+        else if (this.state.phase === 'play' || this.state.phase === 'menu') this.openConsole();
+        return;
+      }
+      if (this.state.overlay?.kind === 'console') {
+        if (e.code === 'Escape') { e.preventDefault(); this.closeOverlay(); }
+        return;
+      }
+      if (typing) return;
+      if (e.code === 'F9' && !e.repeat) {
+        if (!this.debugUnlocked) return;
+        e.preventDefault();
+        if (this.state.overlay?.kind === 'debug') this.closeOverlay();
+        else if (this.state.phase === 'play' || this.state.phase === 'menu') this.openDebug();
+        return;
+      }
       if (this.state.phase !== 'play') return;
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ControlLeft', 'Tab'].includes(e.code) || (e.ctrlKey && ['KeyD', 'KeyS', 'KeyA', 'KeyF', 'KeyE', 'KeyG', 'KeyR', 'KeyP', 'KeyL'].includes(e.code))) e.preventDefault();
+      if (['Space', 'ArrowUp', 'ArrowDown', 'Tab', 'F9'].includes(e.code) || (e.ctrlKey && ['KeyD', 'KeyS', 'KeyA', 'KeyF', 'KeyE', 'KeyG', 'KeyR', 'KeyP', 'KeyL'].includes(e.code))) e.preventDefault();
       if (e.repeat) return;
       if (this.state.overlay?.kind === 'gun') { if (['KeyE', 'Enter'].includes(e.code)) this.answerGun(true); else if (['KeyQ', 'Escape'].includes(e.code)) this.answerGun(false); return; }
+      if (this.state.overlay?.kind === 'respawn') { if (e.code === 'Escape') this.closeOverlay(); else if (e.code === 'KeyR' || e.code === 'Enter') this.confirmRespawn('checkpoint'); return; }
+      if (this.state.overlay?.kind === 'debug') { if (['Escape', 'F9'].includes(e.code)) this.closeOverlay(); return; }
       if (this.state.overlay) { if (this.state.overlay.kind !== 'keypad' ? ['KeyE', 'Escape', 'Space', 'KeyJ', 'Enter'].includes(e.code) : ['KeyE', 'Escape'].includes(e.code)) this.closeOverlay(); return; }
       if (e.code === 'Escape' && !this.state.locked) { this.pause(); return; }
       if (this.state.cine && e.code === 'Enter') { this.finale.skip(); return; }
       this.player.keys.add(e.code);
-      if (e.code === 'Space') this.player.requestJump();
+      if (e.code === 'Space') { if (this.rhythm?.active) this.tapRhythm(); else this.player.requestJump(); }
       if (e.code === 'KeyE') this.interact();
       if (e.code === 'KeyF') this.toggleFlash();
-      if (e.code === 'KeyG') this.gun.attract(true);
-      if (e.code === 'KeyV') this.fire();
+      if (e.code === 'KeyG') { if (this.gun.owned) this.gun.attract(true); else if (this.handProp) this.dropHand(); }
+      if (e.code === 'KeyV') { if (this.gun.owned) this.fire(); else if (this.handProp) this.throwHand(); }
       if (e.code === 'KeyQ') this.buzz();
       if (e.code === 'KeyJ' && this.story.notes.length) this.set({ overlay: { kind: 'log' } });
       if (e.code === 'KeyB') this.toggleView();
       if (e.code === 'KeyL') this.toggleLock();
       if (e.code === 'KeyP') this.togglePhoto();
-      if (e.code === 'KeyR') this.respawn();
+      if (e.code === 'KeyR' && !this.busy && !this.state.cine) this.open({ kind: 'respawn' });
       if (this.state.photo && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space'].includes(e.code)) this.leavePhoto();
     });
     on(window, 'keyup', (e: KeyboardEvent) => { this.player.keys.delete(e.code); if (e.code === 'KeyG') this.gun.attract(false); });
     on(window, 'blur', () => this.player.keys.clear());
   }
   private get busy() { return this.dead || this.scareT >= 0 || this.story.leaving > 0; }
-  fire() { if (this.busy || this.state.photo) return; const c = this.camera; this.gun.launch(c.position.clone(), new THREE.Vector3(0, 0, -1).applyQuaternion(c.quaternion)); }
-  pull(on: boolean) { if (!this.busy) this.gun.attract(on); }
-  interact() { const f = this.finale.active ? this.finale.focus : this.busy ? null : this.story.focus; if (!f) return; if (!('foot' in f && f.foot)) { this.hands.touch(f.at); this.audio.touch(); } f.act(); }
+  fire() { if (this.busy || this.state.photo) return; if (this.gun.owned) { const c = this.camera; this.gun.launch(c.position.clone(), new THREE.Vector3(0, 0, -1).applyQuaternion(c.quaternion)); } else if (this.handProp) this.throwHand(); }
+  pull(on: boolean) { if (!this.busy && this.gun.owned) this.gun.attract(on); }
+  interact() {
+    if (this.hidingIn && !this.busy) { this.exitWardrobe(); return; }
+    const f = this.finale.active ? this.finale.focus : this.busy ? null : this.story.focus;
+    if (f) { if (!('foot' in f && f.foot)) { this.hands.touch(f.at); this.audio.touch(); } f.act(); return; }
+    if (this.busy || this.finale.active) return;
+    if (this.handProp) { this.dropHand(); return; }
+    if (this.hideFocus) { this.enterWardrobe(this.hideFocus); return; }
+    if (this.handTarget && !this.gun.owned) { this.grabHand(this.handTarget); return; }
+  }
+  /** bare-hand pickup/drop/throw when the gravity gun isn't owned */
+  private grabHand(p: Prop) {
+    if (this.hidingIn || this.busy || this.gun.owned || p.gone || !p.body) return;
+    const def = PROPS[p.type];
+    if (def.mass > 14) { this.onMessage('太重了，徒手搬不动。', false); return; }
+    this.handProp = p; p.held = true;
+    const b = this.props.wake(p);
+    b.setGravityScale(0, true);
+    b.setLinearDamping(8.0);
+    b.setAngularDamping(8.0);
+    this.audio.cue('pickup', p.p);
+  }
+  private dropHand() {
+    const p = this.handProp; if (!p) return;
+    this.handProp = null; p.held = false;
+    if (p.body && !p.gone) {
+      p.body.setGravityScale(PROPS[p.type].float ? -0.05 : 1, true);
+      p.body.setLinearDamping(PROPS[p.type].float ? 1.8 : 0.15);
+      p.body.setAngularDamping(0.4);
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      p.body.setLinvel({ x: fwd.x * 0.55, y: 0.25, z: fwd.z * 0.55 }, true);
+    }
+  }
+  private throwHand() {
+    const p = this.handProp; if (!p) return;
+    const def = PROPS[p.type];
+    const spd = def.name === 'ball' ? 9.5 : def.mass <= 0.8 ? 8.0 : def.mass <= 3.0 ? 4.6 : def.mass <= 9.5 ? 2.6 : 1.7;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    this.handProp = null; p.held = false;
+    if (p.body && !p.gone) {
+      p.body.setGravityScale(def.float ? -0.05 : 1, true);
+      p.body.setLinearDamping(def.float ? 1.8 : 0.1);
+      p.body.setAngularDamping(0.35);
+      p.body.setLinvel({ x: fwd.x * spd, y: Math.max(0.8, fwd.y * spd + 1.1), z: fwd.z * spd }, true);
+      p.body.setAngvel({ x: (Math.random() - 0.5) * 4, y: (Math.random() - 0.5) * 4, z: (Math.random() - 0.5) * 4 }, true);
+      // silent bare-hand throw (landing noise still draws the monster at a trot within 20m)
+      p.thrown = true;
+      this.hands.touch(() => this.camera.position.clone().addScaledVector(fwd, 0.8), 0.35);
+    }
+  }
+  private enterWardrobe(w: Wardrobe) {
+    if (this.hidingIn || this.busy) return;
+    if (this.handProp) this.dropHand();
+    if (this.gun.held) this.gun.drop();
+    this.hidingIn = w;
+    w.target = 0; w.open = 0.65; this.hideDoorCloseT = 0.35;
+    this.player.pos.copy(w.inside);
+    this.player.vel.set(0, 0, 0);
+    this.player.yaw = w.faceYaw;
+    this.player.pitch = 0;
+    this.player.hideYaw = w.faceYaw;
+    this.player.setFlight(false);
+    this.audio.door('close', { x: w.inside.x, y: w.inside.y + 1, z: w.inside.z });
+    const seen = this.monster.onPlayerHide(w.front, this.story.diff === 'hard');
+    w.compromised = seen;
+    if (seen) this.onMessage('它看见你钻进去了……！', true);
+    else if (this.story.diff === 'hard' && this.monster.wardrobeCheck) this.onMessage('它朝这边跑来了……屏住呼吸。', true);
+    this.set({ hiding: true, flying: false });
+  }
+  private onWardrobeArrive(seen: boolean) {
+    const w = this.hidingIn;
+    if (!w) return;
+    if (seen) { this.yankOut(); return; }
+    // early hide in hard mode: monster pauses 10s right outside for the breath-hold rhythm mini-game
+    this.monster.holdAtWardrobe(w.inside);
+    const zs = 0.30 + Math.random() * 0.16;
+    this.rhythm = { active: true, cursor: 0.05, dir: 1, zoneStart: zs, zoneEnd: zs + 0.24, progress: 0, timeLeft: 10.0, flash: null, flashT: 0, speed: 1.15 };
+    this.onMessage('它停在门外了！光标经过绿区时按【空格】或【左键】屏住呼吸！', true);
+  }
+  tapRhythm() {
+    const r = this.rhythm; const w = this.hidingIn;
+    if (!r || !r.active || !w) return;
+    if (r.cursor >= r.zoneStart - 0.025 && r.cursor <= r.zoneEnd + 0.025) {
+      r.progress = Math.min(1, r.progress + 0.24);
+      r.flash = 'hit'; r.flashT = 0.22;
+      this.audio.touch();
+      // shift sweet spot slightly so each beat feels tense
+      const zs = 0.18 + Math.random() * 0.40;
+      r.zoneStart = zs; r.zoneEnd = zs + 0.23;
+      r.speed = Math.min(1.65, r.speed + 0.08);
+      if (r.progress >= 1) {
+        this.rhythm = null;
+        this.monster.wardrobeCleared(w.front);
+        this.onMessage('它听不见动静，转身走远了。', true);
+      }
+    } else {
+      r.progress = Math.max(0, r.progress - 0.14);
+      r.flash = 'miss'; r.flashT = 0.25;
+      this.audio.impact('wood', w.inside, 0.65, 5);
+      this.shake = Math.max(this.shake, 0.35);
+    }
+  }
+  private exitWardrobe() {
+    const w = this.hidingIn; if (!w) return;
+    const wasRhythm = !!this.rhythm?.active;
+    this.rhythm = null;
+    w.open = 0.9; w.target = 0; w.compromised = false;
+    this.hidingIn = null;
+    this.player.hideYaw = null;
+    this.player.pos.copy(w.front);
+    this.player.yaw = w.faceYaw;
+    this.player.vel.set(0, 0, 0);
+    this.monster.onPlayerUnhide();
+    this.audio.door('open', { x: w.inside.x, y: w.inside.y + 1, z: w.inside.z });
+    this.set({ hiding: false });
+    if (wasRhythm && this.monster.alive) this.caught();
+  }
+  private yankOut() {
+    this.rhythm = null;
+    const w = this.hidingIn;
+    if (w) {
+      w.open = 1.0; w.target = 1.0; w.compromised = false;
+      this.hidingIn = null;
+      this.player.hideYaw = null;
+      this.player.pos.copy(w.front);
+      this.player.yaw = w.faceYaw;
+      this.monster.onPlayerUnhide();
+      this.set({ hiding: false });
+      this.audio.door('open', { x: w.inside.x, y: w.inside.y + 1, z: w.inside.z });
+      this.onMessage('门被猛地拉开了！', true);
+    }
+    this.caught();
+  }
   /** the alarm: five seconds of peace */
   buzz() {
     if (this.busy || this.state.buzzers <= 0 || this.alarmT > 0) return; this.set({ buzzers: this.state.buzzers - 1 }); this.alarmT = 5; this.audio.cue('buzz');
@@ -394,35 +614,62 @@ export class Game {
   leavePhoto() { this.set({ photo: false }); }
 
   /* ------------------------------------------------------------------ runs */
+  private restoreHidden() {
+    if (!this.hidden.length) return;
+    for (const [o, v] of this.hidden) o.visible = v;
+    this.hidden = [];
+  }
   begin(mode: Mode, lock: boolean, expert = false) {
-    this.audio.start(); this.player.keys.clear(); this.finale.stop(); this.player.rooted = false;
-    this.story.prepare(mode, expert && mode === 'story' ? 'hard' : 'normal', Math.random); this.doors.reset(); this.props.reset(); this.story.start(); this.nav.climb = this.story.diff === 'hard'; this.alarmT = 0; this.dust.clear();
+    this.audio.start(); this.player.keys.clear(); this.restoreHidden(); this.finale.stop(); this.player.rooted = false; this.exitWardrobeSilent(); this.dropHand();
+    this.story.prepare(mode, expert && mode === 'story' ? 'hard' : 'normal', Math.random);
+    // in ALL modes: strictly forbid wardrobes inside fuse rooms (prevent overlapping debris & hide-blockage)
+    const fuseRooms = new Set((this.story.plan?.fuses ?? []).map((f) => `${f.bay}:${f.row}`));
+    this.wardrobes.populate((bay, row) => fuseRooms.has(`${bay}:${row}`), Math.floor(Math.random() * 1000) + 1);
+    this.doors.reset(); this.props.reset(); this.story.start(); this.nav.climb = this.story.diff === 'hard'; this.monster.vertical = this.story.diff === 'hard'; this.alarmT = 0; this.dust.clear();
     if (mode === 'story') this.monster.spawn(Math.random); else this.monster.remove();
     this.player.toReference(); this.player.stamina = 1; this.player.exhausted = false; this.player.endless = mode === 'free';
     this.deaths = 0; this.met = false; this.scareT = -1; this.dead = false; this.fear = this.hurt = 0; this.fade = 0; this.fadeTo = 1;
-    this.set({ phase: 'play', running: true, mode, photo: false, flash: false, flying: false, overlay: null, result: null, cine: false, diff: this.story.diff, buzzers: 0, walk: false, gun: this.gun.owned });
+    this.set({ phase: 'play', running: true, mode, photo: false, flash: false, flying: false, hiding: false, overlay: null, result: null, cine: false, diff: this.story.diff, buzzers: 0, walk: false, gun: this.gun.owned });
     this.building.update(this.player.pos, true);
     if (lock) this.lock();
+  }
+  private exitWardrobeSilent() {
+    this.rhythm = null;
+    if (this.hidingIn) { this.hidingIn.open = 0; this.hidingIn.target = 0; this.hidingIn.compromised = false; this.hidingIn = null; }
+    this.hideFocus = null;
+    if (this.player) this.player.hideYaw = null;
+    if (this.monster) this.monster.onPlayerUnhide();
   }
   resume(lock: boolean) { this.player.keys.clear(); this.set({ phase: 'play' }); if (lock) this.lock(); }
   pause() { this.player.keys.clear(); this.gun.attract(false); this.set({ phase: 'menu', photo: false, overlay: null }); if (document.pointerLockElement) document.exitPointerLock(); }
   toMenu() { this.pause(); }
   /** leave the run for good and go back to the title picture */
-  quit() { this.finale.stop(); this.player.rooted = false; this.doors.reset(); this.monster.remove(); this.gun.equip(false); this.story.prepare('free', 'normal', Math.random); this.props.reset(); this.story.start(); this.gun.equip(false); this.player.toReference(); this.dead = false; this.scareT = -1; this.fear = this.hurt = 0; this.set({ phase: 'menu', running: false, overlay: null, result: null, cine: false, flying: false, flash: false, walk: false, buzzers: 0, gun: false }); }
+  quit() { this.restoreHidden(); this.finale.stop(); this.player.rooted = false; this.exitWardrobeSilent(); this.dropHand(); this.doors.reset(); this.monster.remove(); this.monster.vertical = false; this.gun.equip(false); this.story.prepare('free', 'normal', Math.random); this.props.reset(); this.story.start(); this.gun.equip(false); this.player.toReference(); this.dead = false; this.scareT = -1; this.fear = this.hurt = 0; this.set({ phase: 'menu', running: false, overlay: null, result: null, cine: false, flying: false, flash: false, hiding: false, walk: false, buzzers: 0, gun: false }); }
   private depart() {
+    this.exitWardrobeSilent(); this.dropHand();
     this.finale.gentle = this.gentle; this.finale.begin(this.story.diff); this.player.setFlight(false); this.player.keys.clear();
-    this.set({ cine: true, walk: false, flash: false, flying: false, photo: false });
+    this.set({ cine: true, walk: false, flash: false, flying: false, hiding: false, photo: false });
   }
-  private finish(ending: EndingId) {
-    this.finale.stop(); this.player.rooted = false; this.monster.remove(); this.audio.beast(null, 'mute', 0); this.fade = 0; this.fadeTo = 1;
-    this.set({ phase: 'ended', running: false, flash: false, cine: false, walk: false, result: { ending, time: this.story.elapsed, deaths: this.deaths } }); this.expectUnlock = true; if (document.pointerLockElement) document.exitPointerLock();
+  private finish(ending: EndingId, preview = false) {
+    this.restoreHidden(); this.finale.stop(); this.player.rooted = false; this.monster.remove(); this.audio.beast(null, 'mute', 0); this.fade = 0; this.fadeTo = 1;
+    this.set({ phase: 'ended', running: false, flash: false, hiding: false, cine: false, walk: false, result: { ending, time: this.story.elapsed, deaths: this.deaths, preview } }); this.expectUnlock = true; if (document.pointerLockElement) document.exitPointerLock();
   }
 
-  private fell() { if (this.busy) return; this.gun.drop(); this.dead = true; this.fadeTo = 0; this.respawnAt = this.time + 1.6; }
-  respawn() { if (this.busy) return; this.gun.drop(); this.dead = true; this.fadeTo = 0; this.respawnAt = this.time + 0.7; }
+  private fell() { if (this.busy) return; this.gun.drop(); this.dropHand(); this.exitWardrobeSilent(); this.dead = true; this.fadeTo = 0; this.respawnAt = this.time + 1.6; }
+  private respawnMode: 'checkpoint' | 'start' = 'checkpoint';
+  respawn() { if (this.busy) return; this.open({ kind: 'respawn' }); }
+  confirmRespawn(where: 'checkpoint' | 'start') {
+    this.respawnMode = where;
+    this.closeOverlay();
+    if (this.busy) return;
+    this.gun.drop(); this.dropHand(); this.exitWardrobeSilent();
+    this.dead = true; this.fadeTo = 0; this.respawnAt = this.time + 0.55;
+    this.set({ hiding: false });
+  }
   private caught() {
     if (this.busy) return;
-    this.gun.drop(); this.scareT = 0; this.deaths++;
+    this.gun.drop(); this.dropHand(); this.exitWardrobeSilent(); this.scareT = 0; this.deaths++;
+    this.set({ hiding: false });
     if (this.gentle) { this.fadeTo = 0; return; }
     this.audio.scare();
     // it is suddenly right there
@@ -430,10 +677,66 @@ export class Game {
     m.place(new THREE.Vector3(p.x, m.pos.y, p.z).addScaledVector(d, 1.02), Math.atan2(-d.x, -d.z));
   }
   private wakeUp() {
-    const c = this.story.checkpoint;
-    if (this.scareT >= 0) { this.monster.relocate(c.p); this.onMessage('你又醒了过来。它走远了。', true); }
+    const useStart = this.respawnMode === 'start';
+    this.respawnMode = 'checkpoint';
+    const c = useStart ? { p: new THREE.Vector3(0, 0, 26), yaw: 0, start: true } : this.story.checkpoint;
+    if (this.scareT >= 0 || this.dead) { if (this.monster.alive) this.monster.relocate(c.p); if (this.scareT >= 0) this.onMessage('你又醒了过来。它走远了。', true); }
     if (c.start) { this.player.toReference(); this.player.stamina = 1; } else this.player.wake(c.p, c.yaw);
-    this.scareT = -1; this.dead = false; this.fadeTo = 1; this.fear = this.hurt = 0; this.set({ flying: false });
+    this.scareT = -1; this.dead = false; this.fadeTo = 1; this.fear = this.hurt = 0; this.set({ flying: false, hiding: false });
+  }
+  /* ------------------------------------------------------------------ console & debug (~ / password) */
+  openConsole() {
+    if (this.debugUnlocked) { this.openDebug(); return; }
+    this.audio.start();
+    this.open({ kind: 'console' });
+  }
+  unlockDebug(pw: string): boolean {
+    if (pw.trim() !== 'hajiminanbeilvdou') return false;
+    this.debugUnlocked = true;
+    this.openDebug();
+    return true;
+  }
+  openDebug() {
+    if (!this.debugUnlocked) { this.openConsole(); return; }
+    this.audio.start();
+    if (!this.state.running && this.state.phase === 'menu') {
+      this.set({ phase: 'play', running: true, mode: 'free', overlay: { kind: 'debug' } });
+    } else {
+      this.open({ kind: 'debug' });
+    }
+  }
+  debugInfo(): DebugInfo {
+    const p = this.player.pos, m = this.monster, pr = rowAt(p.y + 0.5), mr = rowAt(m.pos.y + 0.2);
+    return {
+      player: { x: p.x, y: p.y, z: p.z, floor: storeyOf(pr), row: pr, bay: bayIndexAt(p.x), hidden: !!this.hidingIn, sneaking: this.player.sneaking },
+      monster: { alive: m.alive, state: m.state, x: m.pos.x, y: m.pos.y, z: m.pos.z, floor: storeyOf(mr), dist: m.pos.distanceTo(p), wall: m.wall, vertical: m.vertical },
+      diff: this.story.diff, mode: this.story.mode, installed: this.story.installed, gateOpen: this.story.gateOpen,
+    };
+  }
+  debugAction(act: DebugAction) {
+    const startPreview = (diff: Diff, phase?: 'rock' | 'void' | 'field') => {
+      this.restoreHidden(); this.exitWardrobeSilent(); this.dropHand(); this.closeOverlay();
+      this.story.diff = diff; this.finale.gentle = this.gentle;
+      this.finale.begin(diff, phase, true);
+      this.player.setFlight(false); this.player.keys.clear();
+      this.player.apply(this.camera);
+      this.set({ phase: 'play', running: true, cine: true, walk: phase === 'void' || phase === 'field', flash: false, flying: false, hiding: false, photo: false, diff });
+    };
+    switch (act) {
+      case 'end-quiet': startPreview('easy'); break;
+      case 'end-normal': startPreview('normal'); break;
+      case 'end-true': startPreview('hard'); break;
+      case 'jump-rock': startPreview('hard', 'rock'); break;
+      case 'jump-void': startPreview('hard', 'void'); break;
+      case 'jump-field': startPreview('hard', 'field'); break;
+      case 'warp-roof': this.finale.stop(); this.restoreHidden(); this.exitWardrobeSilent(); this.player.wake(new THREE.Vector3(BAYS[PLACES.core].x0 + 10.4, ROOF_Y, -3.5), Math.PI); this.set({ cine: false, walk: false }); this.closeOverlay(); break;
+      case 'warp-gate': this.finale.stop(); this.restoreHidden(); this.exitWardrobeSilent(); this.player.wake(new THREE.Vector3(BAYS[PLACES.core].x0 - 0.5, rowY(PLACES.gateRow), -2.24), -Math.PI / 2); this.set({ cine: false, walk: false }); this.closeOverlay(); break;
+      case 'warp-entry': this.finale.stop(); this.restoreHidden(); this.exitWardrobeSilent(); this.player.toReference(); this.set({ cine: false, walk: false }); this.closeOverlay(); break;
+      case 'give-fuses': this.story.openGateCheat(); this.onMessage('调试：保险丝已全部装上，铁闸已开启。', false); break;
+      case 'give-gun': if (this.story.mode === 'story' && !this.story.gunTaken) { this.story.takeGun(Math.random); this.set({ gun: true, diff: this.story.diff }); this.onMessage('调试：已装备重力枪，楼顶已启用放置踏板机关。', false); } else { this.gun.equip(true); this.set({ gun: true }); this.onMessage('调试：已装备重力枪。', false); } break;
+      case 'summon-monster': if (!this.monster.alive) this.monster.spawn(Math.random); this.monster.summon(this.player.pos.clone()); this.onMessage('调试：已召唤怪物。', false); break;
+      case 'relocate-monster': if (this.monster.alive) this.monster.relocate(this.player.pos); this.onMessage('调试：怪物已送走。', false); break;
+    }
   }
 
   /* ------------------------------------------------------------------ frame */
@@ -480,7 +783,7 @@ export class Game {
     U.uFlashDir.value.copy(this.flashLag);
     U.uFlashPos.value.copy(this.eyeP).add(new THREE.Vector3(-0.17, -0.17, 0.0).applyQuaternion(this.eyeQ));
     U.uFlash.value += ((this.state.flash && !F.active ? 1 : 0) - U.uFlash.value) * Math.min(1, dt * 22);
-    U.uDawn.value = F.active ? F.dawn : 0; U.uLitTop.value = F.active ? F.litTop : 999; U.uClear.value = F.active ? F.clear : 1; U.uTwin.value = F.active ? F.twin : 0; U.uDay.value = F.active ? F.day : 0; this.pipeline.dream = F.active ? F.dream : 0;
+    U.uDawn.value = F.active ? F.dawn : 0; U.uBlackout.value = F.active ? F.blackout : 0; U.uLitTop.value = F.active ? F.litTop : 999; U.uClear.value = F.active ? F.clear : 1; U.uTwin.value = F.active ? F.twin : 0; U.uDay.value = F.active ? F.day : 0; this.pipeline.dream = F.active ? F.dream : 0;
     { const M = this.monster, B = U.uBeast.value as THREE.Vector4, on = M.alive && this.state.running && !F.active && M.pos.z < 0.2 && M.pos.y < ROOF_Y - 0.5; B.set(M.pos.x, on ? storeyOf(rowAt(M.pos.y + 0.2)) : -99, on ? (M.state === 'chase' || M.state === 'alert' ? 1 : 0.7) : 0, 0); }
     // sodium-tired lamp: tiny supply ripple, rare dip
     const t = this.time, dip = Math.sin(t * 0.37) * Math.sin(t * 1.13 + 1) > 0.93 ? 0.82 + 0.18 * Math.sin(t * 61) : 1;
@@ -488,7 +791,7 @@ export class Game {
 
     this.building.update(cam.position);
     // nothing of the platform can be seen from the corridors and the rooms behind them
-    { const c = cam.position, deep = c.z < -2.95 && c.z > -7.5 && c.y < ROOF_Y; this.platform.group.visible = this.platform.noShadow.visible = !deep && !F.gone; for (const g of [this.building.group, this.doors.group, this.props.group, this.platform.roomProps, this.story.group]) g.visible = !F.gone; if (F.gone && F.phase !== 'field') { this.story.group.visible = true; for (const o of this.story.group.children) if (o !== this.story.cabin) { this.hidden.push([o, o.visible]); o.visible = false; } } else if (this.hidden.length) { for (const [o, v] of this.hidden) o.visible = v; this.hidden = []; } const M = this.monster; if (M.alive && M.state !== 'script') M.body.root.visible = M.pos.distanceToSquared(c) < 2600; }
+    { const c = cam.position, deep = c.z < -2.95 && c.z > -7.5 && c.y < ROOF_Y; this.platform.group.visible = this.platform.noShadow.visible = !deep && !F.gone; for (const g of [this.building.group, this.doors.group, this.props.group, this.wardrobes.group, this.platform.roomProps, this.story.group]) g.visible = !F.gone; if (F.gone && F.phase !== 'field') { this.story.group.visible = true; if (!this.hidden.length) { for (const o of this.story.group.children) if (o !== this.story.cabin) { this.hidden.push([o, o.visible]); o.visible = false; } } } else this.restoreHidden(); const M = this.monster; if (M.alive && M.state !== 'script') M.body.root.visible = M.pos.distanceToSquared(c) < 2600; }
     if (F.active) { this.fear = F.fear; this.hurt = F.hurt; this.fade = F.fade; this.fadeTo = 1; }
     this.pipeline.fear = this.fear; this.pipeline.hurt = this.hurt; this.pipeline.white = F.active ? F.white : 0;
     // eyes adapt a little indoors and in the dark
@@ -515,18 +818,66 @@ export class Game {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
     this.doors.update(dt, cam.position, this.building.showBack);
     this.props.update(dt, P.pos, cam.position);
+    this.wardrobes.update(dt, cam.position);
+    if (this.hideDoorCloseT > 0) { this.hideDoorCloseT -= dt; if (this.hideDoorCloseT <= 0 && this.hidingIn) this.hidingIn.target = 0; }
+    // tick hard-mode 10s wardrobe rhythm check
+    if (this.rhythm?.active) {
+      const r = this.rhythm;
+      r.cursor += r.dir * r.speed * dt;
+      if (r.cursor >= 1) { r.cursor = 1; r.dir = -1; }
+      else if (r.cursor <= 0) { r.cursor = 0; r.dir = 1; }
+      if (r.flashT > 0) { r.flashT -= dt; if (r.flashT <= 0) r.flash = null; }
+      r.timeLeft -= dt;
+      if (r.timeLeft <= 0) {
+        this.rhythm = null;
+        this.yankOut();
+      }
+    }
+    // update bare-hand held prop spring follow
+    if (this.handProp) {
+      const hp = this.handProp;
+      if (hp.gone || !hp.body || this.gun.owned || this.hidingIn) this.dropHand();
+      else {
+        const want = cam.position.clone().addScaledVector(dir, 0.85).add(new THREE.Vector3(0, -0.18, 0));
+        const cur = hp.body.translation();
+        const dx = want.x - cur.x, dy = want.y - cur.y, dz = want.z - cur.z;
+        if (dx * dx + dy * dy + dz * dz > 6.5) this.dropHand();
+        else hp.body.setLinvel({ x: dx * 12, y: dy * 12, z: dz * 12 }, true);
+      }
+    }
+    // pick hiding wardrobe or liftable bare-hand prop when not busy
+    this.hideFocus = null; this.handTarget = null; this.handPrompt = null;
+    if (!this.busy && !this.finale.active && !this.hidingIn) {
+      if (!this.story.focus && !this.handProp) {
+        const w = this.wardrobes.pick(cam.position, dir, 2.35);
+        if (w) this.hideFocus = w;
+      }
+      if (!this.gun.owned && !this.story.focus && !this.hideFocus && !this.handProp) {
+        let bt = 2.4;
+        for (const p of this.props.list) {
+          if (p.gone || !p.body || p.tag === 'fuse' || p.tag === 'balloon') continue;
+          if (p.p.distanceToSquared(cam.position) > 9) continue;
+          const t = rayBox(cam.position, dir, this.props.bounds(p), 0.08);
+          if (t !== null && t < bt) { bt = t; this.handTarget = p; }
+        }
+        if (this.handTarget) {
+          const d = PROPS[this.handTarget.type];
+          this.handPrompt = d.mass > 14 ? '太重（徒手搬不动）' : `拿起 / 左键捡起 · 右键放下`;
+        }
+      }
+    }
     S.update(dt, P.pos, cam.position, dir);
     if (this.finale.active) this.ride(dt);
     this.watchDummy(dt);
     if (S.mode === 'story' && !this.finale.active) {
       if (M.alive) {
         if (!this.busy) {
-          M.hear(P.pos, P.noise, dt);
+          M.hear(P.pos, P.noise, dt, P.sneaking);
         }
         M.update(dt, P.pos, cam.position);
         this.muffleT -= dt; if (this.muffleT <= 0) { this.muffleT = 0.3; const d = M.pos.distanceTo(P.pos), q = d < 34 ? this.nav.path(M.pos, P.pos, 44, M.wall) : null; this.muffle = !q ? 1 : Math.min(0.6, Math.max(0, q.len - d) / 14); }
         this.audio.beast(M.alive ? M.body.headWorld : null, M.mood, this.muffle);
-        if (!this.met && M.pos.distanceTo(P.pos) < 16 && Math.abs(M.pos.y - P.pos.y) < 1.5) { this.met = true; this.onMessage('有东西在附近。站着别动，它就听不见你。', true); }
+        if (!this.met && M.pos.distanceTo(P.pos) < 16 && Math.abs(M.pos.y - P.pos.y) < 1.5) { this.met = true; this.onMessage('有东西在附近。站着别动就不会发出声音，但别撞进它怀里。', true); }
       }
     }
     else if (!this.finale.active) this.audio.beast(null, 'mute', 0);
@@ -586,7 +937,9 @@ export class Game {
       const g = this.tpTorch.group; g.visible = true; g.position.copy(P.pos).addScaledVector(up, 1.22 - low + lookD.y * 0.2).addScaledVector(fwd, 0.42).addScaledVector(rt, -0.2); g.quaternion.copy(this.eyeQ); this.tpTorch.set(lit, this.bodyLight); g.updateMatrixWorld(true); left = g.localToWorld(new THREE.Vector3(-0.03, -0.02, 0.09));
     }
     if (this.hands.target) left = this.hands.target;
-    H.update(dt, P.pos, P.yaw, { fp: !out, pitch: P.pitch, vel: F.active ? new THREE.Vector3() : P.vel, ground: P.onGround, flying: P.flying, crouch: P.crouched, run: P.running, left: out ? left : null, right: out ? right : null, hideL: torch || this.alarmT > 0 || gun || this.hands.busy, hideR: gun, leg: F.active ? F.leg : this.story.boot, sit: F.active ? F.sit : 0, brace: F.active ? F.brace : 0 });
+    if (F.active && F.leftGrip) left = F.leftGrip;
+    if (F.active && F.rightGrip) right = F.rightGrip;
+    H.update(dt, P.pos, P.yaw, { fp: !out, pitch: P.pitch, vel: F.active ? new THREE.Vector3() : P.vel, ground: P.onGround, flying: P.flying, crouch: P.crouched, run: P.running, left: out ? left : null, right: out ? right : null, hideL: torch || this.alarmT > 0 || gun || this.hands.busy, hideR: gun, leg: F.active ? F.leg : this.story.boot, sit: F.active ? F.sit : 0, brace: F.active ? F.brace : 0, sway: F.active ? F.sway : 0 });
   }
 
   /** where the picture is taken from: the eyes, over the shoulder, or a camera of the finale */
@@ -604,7 +957,27 @@ export class Game {
   }
   private frame() {
     const P = this.player, g = this.gun, F = this.finale, f = F.active ? F.focus : this.busy ? null : this.story.focus;
-    this.onFrame({ stamina: P.stamina, exhausted: P.exhausted, noise: P.noise, prompt: f?.label ?? null, gun: !g.owned || F.active ? 'none' : g.held ? 'held' : g.target && g.target.kind !== 'door' ? 'ready' : 'idle' });
+    const prompt = this.hidingIn
+      ? '走出衣柜'
+      : f?.label ?? (this.handProp ? '放下（左键扔出）' : this.hideFocus ? '躲进衣柜' : this.handPrompt);
+    this.onFrame({
+      stamina: P.stamina,
+      exhausted: P.exhausted,
+      noise: P.noise,
+      prompt,
+      gun: !g.owned || F.active ? 'none' : g.held ? 'held' : g.target && g.target.kind !== 'door' ? 'ready' : 'idle',
+      carrying: !!this.handProp,
+      hiding: !!this.hidingIn,
+      rhythm: this.rhythm?.active ? {
+        active: true,
+        cursor: this.rhythm.cursor,
+        zoneStart: this.rhythm.zoneStart,
+        zoneEnd: this.rhythm.zoneEnd,
+        progress: this.rhythm.progress,
+        timeLeft: Math.max(0, this.rhythm.timeLeft),
+        flash: this.rhythm.flash,
+      } : null,
+    });
   }
   private scare(dt: number) {
     this.scareT += dt; const P = this.player, cam = this.camera, t = this.scareT;

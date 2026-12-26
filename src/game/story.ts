@@ -74,7 +74,7 @@ export class Story {
   cabin = new THREE.Group(); cabinDelta = new THREE.Vector3();
   private items: { p: THREE.Vector3; r: number; label: () => string | null; act: () => void }[] = [];
   private lit: { m: THREE.ShaderMaterial; p: THREE.Vector3 }[] = [];
-  private panelStates: THREE.Mesh[] = []; private gate!: THREE.Mesh; private gateLamp!: THREE.ShaderMaterial; private gunLying: GunModel; private digits: THREE.Mesh[] = []; private digitMats: THREE.ShaderMaterial[] = [];
+  private panelStates: THREE.Mesh[] = []; private gate!: THREE.Mesh; private gateLamp!: THREE.ShaderMaterial; private gateLampMesh!: THREE.Mesh; private gunLying: GunModel; private digits: THREE.Mesh[] = []; private digitMats: THREE.ShaderMaterial[] = [];
   private papers: { o: THREE.Object3D; note: () => Note | null }[] = []; private crate!: THREE.Object3D; private consoleLamp!: THREE.ShaderMaterial; private dropGate: (() => void) | null = null; private cabinSolid: (() => void) | null = null; private pads: (() => void)[] = [];
   private light = new Float32Array(12); private T = 0; private sirenT = 0;
 
@@ -97,27 +97,165 @@ export class Story {
 
   /* ---------------------------------------------------------------- set pieces */
   private build() {
-    // distribution board, one mesh per fill state
+    // industrial distribution board, one mesh per fill state (properly hinged door + busbars + clips + wiring)
     for (let n = 0; n <= 3; n++) {
       const s = new SimpleAccum();
-      s.box(-0.3, 0.3, -0.42, 0.42, -0.06, 0.05, CASE); s.box(-0.26, 0.26, -0.38, 0.38, 0.05, 0.052, DARK); for (const [a, b, c, d] of [[-0.3, 0.3, 0.38, 0.42], [-0.3, 0.3, -0.42, -0.38], [-0.3, -0.26, -0.38, 0.38], [0.26, 0.3, -0.38, 0.38]]) s.box(a, b, c, d, 0.05, 0.085, CASE);
-      s.box(-0.012, 0.012, -0.42, 0.42, -0.29, 0.29, CASE, new THREE.Matrix4().makeRotationY(0.45).setPosition(-0.42, 0, 0.32)); s.wire([V(0, 0.42, 0), V(0, 0.7, 0), V(0.02, 0.86, 0.02)], 0.02, STEEL, 12, 8); s.wire([V(0.12, 0.42, 0), V(0.12, 0.66, 0), V(0.16, 0.86, 0.02)], 0.013, DARK, 12, 7);
+      const GASKET: Look = { color: [0.025, 0.028, 0.026], rough: 0.88, f0: 0.02, rust: 0 };
+      const BRASS: Look = { color: [0.52, 0.37, 0.14], rough: 0.28, f0: 0.55, rust: 0.15 };
+      const COPPER: Look = { color: [0.56, 0.26, 0.13], rough: 0.3, f0: 0.6, rust: 0.18 };
+      const CERAMIC: Look = { color: [0.34, 0.31, 0.25], rough: 0.52, f0: 0.04, rust: 0 };
+      const PAPER: Look = { color: [0.46, 0.44, 0.36], rough: 0.85, f0: 0.02, rust: 0 };
+      const WIRE_C: Look[] = [
+        { color: [0.48, 0.10, 0.08], rough: 0.55, f0: 0.04, rust: 0 },
+        { color: [0.48, 0.38, 0.10], rough: 0.55, f0: 0.04, rust: 0 },
+        { color: [0.10, 0.22, 0.42], rough: 0.55, f0: 0.04, rust: 0 },
+      ];
+      // main sheet-metal cabinet shell & recessed backplate
+      s.box(-0.30, 0.30, -0.42, 0.42, -0.06, 0.048, CASE);
+      s.box(-0.265, 0.265, -0.385, 0.385, 0.048, 0.054, DARK);
+      // flanged front lip frame (outer painted rim + inner dark rubber gasket)
+      for (const [a, b, c, d] of [[-0.30, 0.30, 0.38, 0.42], [-0.30, 0.30, -0.42, -0.38], [-0.30, -0.26, -0.38, 0.38], [0.26, 0.30, -0.38, 0.38]]) {
+        s.box(a, b, c, d, 0.048, 0.088, CASE);
+      }
+      for (const [a, b, c, d] of [[-0.264, 0.264, 0.372, 0.382], [-0.264, 0.264, -0.382, -0.372], [-0.264, -0.254, -0.372, 0.372], [0.254, 0.264, -0.372, 0.372]]) {
+        s.box(a, b, c, d, 0.082, 0.092, GASKET);
+      }
+      // 4 wall-mounting lugs & hex anchor bolts
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+        s.box(sx > 0 ? 0.30 : -0.335, sx > 0 ? 0.335 : -0.30, sy * 0.34 - 0.032, sy * 0.34 + 0.032, -0.06, -0.04, STEEL);
+        s.add(new THREE.CylinderGeometry(0.011, 0.011, 0.014, 6), STEEL, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(sx * 0.318, sy * 0.34, -0.034));
+      }
+      // strike plate / latch catch on right frame edge
+      s.box(0.255, 0.275, -0.045, 0.045, 0.068, 0.095, STEEL);
+      // conduits + threaded locknut glands entering the top of the box
+      s.wire([V(-0.02, 0.42, -0.01), V(-0.02, 0.72, -0.01), V(0.0, 0.88, 0.01)], 0.021, STEEL, 12, 8);
+      s.wire([V(0.11, 0.42, -0.01), V(0.11, 0.68, -0.01), V(0.15, 0.88, 0.01)], 0.014, DARK, 12, 7);
+      s.add(new THREE.CylinderGeometry(0.032, 0.034, 0.028, 6), BRASS, new THREE.Matrix4().makeTranslation(-0.02, 0.434, -0.01));
+      s.add(new THREE.CylinderGeometry(0.024, 0.026, 0.024, 6), STEEL, new THREE.Matrix4().makeTranslation(0.11, 0.432, -0.01));
+      // inner DIN/busbar rails + copper main bar + neutral ground bar
+      s.box(-0.23, 0.23, 0.205, 0.235, 0.054, 0.066, COPPER);
+      s.box(-0.23, 0.23, -0.26, -0.23, 0.054, 0.066, BRASS);
+      for (let k = 0; k < 5; k++) {
+        const bx = -0.18 + k * 0.09;
+        s.add(new THREE.CylinderGeometry(0.008, 0.008, 0.012, 6), STEEL, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(bx, -0.245, 0.072));
+      }
+      // insulated bottom mounting channel & warning plate under the busbar
+      s.box(-0.235, 0.235, -0.34, -0.30, 0.054, 0.064, STEEL);
+      s.box(-0.22, 0.22, -0.19, 0.19, 0.053, 0.056, { color: [0.06, 0.065, 0.062], rough: 0.75 });
+      // properly hinged steel door pivoted directly on the cabinet's left front corner (-0.30, 0, 0.088)
+      const hx = -0.302, hz = 0.088;
+      const doorMat = new THREE.Matrix4().makeRotationY(-2.18).setPosition(hx, 0, hz);
+      // 2 heavy steel barrel hinges mounted flush between the cabinet frame and the door edge
+      for (const hy of [-0.26, 0.26]) {
+        // cabinet-side welded strap bolted to left cabinet wall
+        s.box(-0.314, -0.296, hy - 0.048, hy + 0.048, 0.025, 0.094, STEEL);
+        s.add(new THREE.CylinderGeometry(0.006, 0.006, 0.01, 6), DARK, new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(-0.315, hy - 0.026, 0.05));
+        s.add(new THREE.CylinderGeometry(0.006, 0.006, 0.01, 6), DARK, new THREE.Matrix4().makeRotationZ(Math.PI / 2).setPosition(-0.315, hy + 0.026, 0.05));
+        // vertical steel hinge knuckle barrel + protruding hinge pin
+        s.add(new THREE.CylinderGeometry(0.0115, 0.0115, 0.092, 12), STEEL, new THREE.Matrix4().makeTranslation(hx, hy, hz));
+        s.add(new THREE.CylinderGeometry(0.006, 0.006, 0.114, 10), BRASS, new THREE.Matrix4().makeTranslation(hx, hy, hz));
+        // door-side hinge strap wrapped around the barrel
+        s.box(-0.004, 0.062, hy - 0.024, hy + 0.024, -0.004, 0.024, STEEL, doorMat);
+      }
+      // door leaf: outer painted skin, folded edge return flange, inner stiffener rim
+      const DW = 0.596;
+      s.box(0.004, DW, -0.415, 0.415, 0.002, 0.020, CASE, doorMat);
+      for (const [a, b, c, d] of [[0.004, DW, 0.395, 0.415], [0.004, DW, -0.415, -0.395], [0.004, 0.024, -0.395, 0.395], [DW - 0.020, DW, -0.395, 0.395]]) {
+        s.box(a, b, c, d, -0.016, 0.002, CASE, doorMat);
+      }
+      // inner wiring diagram card + mounting clip strips
+      s.box(0.14, 0.46, -0.18, 0.24, -0.002, 0.002, PAPER, doorMat);
+      s.box(0.14, 0.46, -0.19, -0.175, -0.004, 0.002, STEEL, doorMat);
+      s.box(0.14, 0.46, 0.235, 0.25, -0.004, 0.002, STEEL, doorMat);
+      // exterior stamped stiffening ribs & turn-latch handle on free edge
+      s.box(0.06, DW - 0.06, 0.33, 0.35, 0.020, 0.026, CASE, doorMat);
+      s.box(0.06, DW - 0.06, -0.35, -0.33, 0.020, 0.026, CASE, doorMat);
+      s.box(DW - 0.068, DW - 0.032, -0.065, 0.065, 0.020, 0.036, STEEL, doorMat);
+      s.box(DW - 0.056, DW - 0.044, -0.048, 0.016, 0.036, 0.054, BRASS, doorMat);
+      // 3 detailed ceramic fuse carriers, dual brass clip jaws, wiring leads & bezeled indicator lamps
       for (let i = 0; i < 3; i++) {
-        const x = -0.16 + i * 0.16; s.box(x - 0.045, x + 0.045, -0.16, 0.2, 0.052, 0.062, { color: [0.3, 0.27, 0.2], rough: 0.6 }); for (const y of [-0.13, 0.13]) { s.box(x - 0.022, x + 0.022, y, y + 0.04, 0.062, 0.085, { color: [0.45, 0.32, 0.12], rough: 0.3, f0: 0.5 }); }
-        if (i < n) { s.add(new THREE.CylinderGeometry(0.022, 0.022, 0.24, 16), { color: [0.95, 0.62, 0.22], rough: -1.6 }, new THREE.Matrix4().makeTranslation(x, 0.02, 0.1)); for (const y of [-0.105, 0.145]) s.add(new THREE.CylinderGeometry(0.028, 0.028, 0.045, 16), { color: [0.5, 0.36, 0.13], rough: 0.25, f0: 0.5 }, new THREE.Matrix4().makeTranslation(x, y, 0.1)); }
-        s.add(new THREE.SphereGeometry(0.015, 12, 8), i < n ? { color: [0.2, 1, 0.35], rough: -4 } : { color: [1, 0.08, 0.04], rough: -2.2 }, new THREE.Matrix4().makeTranslation(x, 0.28, 0.06));
+        const x = -0.16 + i * 0.16;
+        // top feeder wire from conduit down to busbar + bottom feeder wire from clip to neutral bar
+        s.wire([V(x * 0.22 - 0.02, 0.38, 0.062), V(x, 0.35, 0.062), V(x, 0.22, 0.062)], 0.007, WIRE_C[i], 8, 6);
+        s.wire([V(x, -0.145, 0.068), V(x, -0.245, 0.064)], 0.007, WIRE_C[i], 6, 6);
+        // stepped ceramic/bakelite fuse base with mounting ears
+        s.box(x - 0.052, x + 0.052, -0.175, 0.195, 0.054, 0.068, CERAMIC);
+        s.box(x - 0.042, x + 0.042, -0.155, 0.175, 0.068, 0.075, CERAMIC);
+        for (const sy of [-0.155, 0.175]) {
+          s.add(new THREE.CylinderGeometry(0.007, 0.007, 0.01, 6), STEEL, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x - 0.038, sy, 0.07));
+          s.add(new THREE.CylinderGeometry(0.007, 0.007, 0.01, 6), STEEL, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x + 0.038, sy, 0.07));
+        }
+        // upper & lower dual brass spring-clip jaws
+        for (const y of [-0.125, 0.125]) {
+          s.box(x - 0.028, x + 0.028, y - 0.022, y + 0.022, 0.075, 0.088, BRASS);
+          s.box(x - 0.031, x - 0.020, y - 0.018, y + 0.018, 0.088, 0.124, BRASS);
+          s.box(x + 0.020, x + 0.031, y - 0.018, y + 0.018, 0.088, 0.124, BRASS);
+        }
+        if (i < n) {
+          // glowing cartridge fuse seated cleanly inside the brass jaws
+          s.add(new THREE.CylinderGeometry(0.021, 0.021, 0.24, 16), { color: [0.95, 0.62, 0.22], rough: -1.6 }, new THREE.Matrix4().makeTranslation(x, 0.0, 0.104));
+          for (const y of [-0.118, 0.118]) s.add(new THREE.CylinderGeometry(0.026, 0.026, 0.044, 16), BRASS, new THREE.Matrix4().makeTranslation(x, y, 0.104));
+          s.add(new THREE.CylinderGeometry(0.023, 0.023, 0.016, 14), STEEL, new THREE.Matrix4().makeTranslation(x, 0.0, 0.104));
+        }
+        // beveled steel bezel ring + domed indicator lens
+        s.add(new THREE.CylinderGeometry(0.025, 0.027, 0.016, 14), STEEL, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(x, 0.295, 0.058));
+        s.add(new THREE.SphereGeometry(0.017, 12, 8), i < n ? { color: [0.2, 1, 0.35], rough: -4 } : { color: [1, 0.08, 0.04], rough: -2.2 }, new THREE.Matrix4().makeTranslation(x, 0.295, 0.068));
       }
       const m = this.mesh(s, PANEL); m.visible = false; this.panelStates.push(m);
     }
     this.items.push({ p: PANEL, r: 0.55, label: () => (this.installed >= 3 ? null : this.fuses > 0 ? `装上保险丝（手里 ${this.fuses} 根）` : '查看配电箱'), act: () => this.usePanel() });
 
-    // sliding grille across the flight on the 8th storey
-    const gy = rowY(PLACES.gateRow), g = new SimpleAccum();
-    for (let i = 0; i <= 10; i++) g.rod(V(0, 0, -0.6 + i * 0.12), V(0, 2.3, -0.6 + i * 0.12), 0.011, STEEL, 8);
-    for (const y of [0.03, 0.8, 1.55, 2.3]) g.box(-0.016, 0.016, y - 0.018, y + 0.018, -0.62, 0.62, STEEL);
+    // sliding iron shutter gate across the 8th-floor stair flight (with fixed frame, guide tracks, lintel housing, sill & status box)
+    const gy = rowY(PLACES.gateRow);
+    const frame = new SimpleAccum();
+    // floor sill track (bolt-down U-channel)
+    frame.box(-0.045, 0.045, 0, 0.022, -0.66, 0.66, STEEL);
+    frame.box(-0.024, 0.024, 0.022, 0.026, -0.64, 0.64, DARK);
+    // left & right vertical U-channel side guide rails
+    for (const sz of [-0.635, 0.635]) {
+      frame.box(-0.055, 0.055, 0, 2.34, sz - 0.03, sz + 0.03, STEEL);
+      frame.box(-0.055, -0.022, 0, 2.34, sz - 0.048, sz + 0.048, CASE);
+      frame.box(0.022, 0.055, 0, 2.34, sz - 0.048, sz + 0.048, CASE);
+      // anchor bolts along the guide flanges
+      for (const by of [0.3, 0.9, 1.5, 2.1]) {
+        frame.box(-0.064, -0.055, by - 0.015, by + 0.015, sz - 0.015, sz + 0.015, DARK);
+        frame.box(0.055, 0.064, by - 0.015, by + 0.015, sz - 0.015, sz + 0.015, DARK);
+      }
+    }
+    // overhead rolled-gate shutter housing & mounting lintel
+    frame.box(-0.095, 0.095, 2.28, 2.50, -0.68, 0.68, CASE);
+    frame.box(-0.105, 0.105, 2.26, 2.295, -0.69, 0.69, STEEL);
+    frame.box(-0.085, 0.085, 2.50, 2.52, -0.66, 0.66, STEEL);
+    // side mounting endplates & underside slot recess
+    frame.box(-0.052, 0.052, 2.255, 2.262, -0.64, 0.64, DARK);
+    for (const sz of [-0.675, 0.675]) frame.box(-0.105, 0.105, 2.275, 2.51, sz - 0.015, sz + 0.015, STEEL);
+    // subtle warning stripes on underside edge of housing facing corridor
+    for (let i = 0; i < 6; i++) frame.box(-0.106, -0.102, 2.295, 2.325, -0.58 + i * 0.2, -0.49 + i * 0.2, { color: [0.46, 0.34, 0.04], rough: 0.72 });
+    this.mesh(frame, V(CX + 0.93, gy, -2.24));
+
+    // moving grille leaf (reinforced bars, cross-rails, bottom bar & center lock box)
+    const g = new SimpleAccum();
+    for (let i = 0; i <= 10; i++) g.rod(V(0, 0.02, -0.6 + i * 0.12), V(0, 2.28, -0.6 + i * 0.12), 0.011, STEEL, 8);
+    for (const y of [0.04, 0.78, 1.52, 2.26]) {
+      g.box(-0.022, 0.022, y - 0.022, y + 0.022, -0.62, 0.62, STEEL);
+      g.box(-0.025, 0.025, y - 0.008, y + 0.008, -0.62, 0.62, CASE);
+    }
+    // vertical side stiles riding inside the U-channels
+    for (const sz of [-0.612, 0.612]) g.box(-0.022, 0.022, 0.02, 2.28, sz - 0.016, sz + 0.016, STEEL);
+    // center lockplate & latch bar
+    g.box(-0.032, 0.032, 1.02, 1.24, -0.11, 0.11, CASE);
+    g.box(-0.036, 0.036, 1.11, 1.15, -0.05, 0.05, DARK);
     this.gate = this.mesh(g, V(CX + 0.93, gy, -2.24));
-    const gl = new SimpleAccum(); gl.box(-0.05, 0.03, -0.07, 0.07, -0.05, 0.05, CASE); gl.add(new THREE.SphereGeometry(0.022, 14, 10), { color: [1, 1, 1], rough: 0.4 }, new THREE.Matrix4().makeTranslation(-0.055, 0, 0));
-    this.gateLamp = this.mesh(gl, V(CX + 0.9, gy + 2.45, -2.24)).material;
+
+    // flush-mounted status box on the shutter header (darkens & hides green glow once fully open)
+    const gb = new SimpleAccum();
+    gb.box(-0.028, 0.012, -0.055, 0.055, -0.055, 0.055, CASE);
+    gb.box(-0.034, -0.026, -0.04, 0.04, -0.04, 0.04, DARK);
+    this.mesh(gb, V(CX + 0.825, gy + 2.39, -2.24));
+    const gl = new SimpleAccum();
+    gl.add(new THREE.CylinderGeometry(0.022, 0.022, 0.016, 14), { color: [1, 1, 1], rough: 0.3 }, new THREE.Matrix4().makeRotationZ(Math.PI / 2));
+    this.gateLampMesh = this.mesh(gl, V(CX + 0.79, gy + 2.39, -2.24));
+    this.gateLamp = this.gateLampMesh.material as THREE.ShaderMaterial;
     this.items.push({ p: V(CX + 0.93, gy + 1.2, -2.24), r: 0.6, label: () => (this.gateTarget ? null : '闸门没有电'), act: () => { this.hooks.sound('locked'); this.hooks.message('闸门锁死了，没有电。'); } });
 
     // sheets of paper; what is written on them depends on the run
@@ -214,7 +352,7 @@ export class Story {
   }
   private get rules(): Note {
     const hard = this.diff === 'hard';
-    return { title: '写给下一个人', body: ['它没有眼睛，整张脸是一只耳朵。', '站着别动，它会从你身边走过去。', '走路，八米内会被听见。跑起来，二十米。', hard ? '它不会开门，但是它会爬墙。窗户拦不住它。' : '它不会开门。躲进房间，把门关上，数到三。', '踹门的动静，整栋楼都听得见。它会来，而且要到门口才肯死心。', '看见亮红灯的小盒子就捡起来。二十米内按响，够它疼五秒。'] };
+    return { title: '写给下一个人', body: ['它没有眼睛，整张脸是一只耳朵。', '站着不动不会发出声音——但别撞进它怀里。', '蹲着走，一米五内会被听见（也会消耗体力）。走路八米，跑起来二十米。', hard ? '它不会开门，但是它会爬墙、听得见楼上楼下的声音。别当着它面钻衣柜。' : '它不会开门。躲进房间关上门，或钻进带百叶门的衣柜屏住呼吸。', '踹门的动静，整栋楼都听得见。它会来，而且要到门口才肯死心。', '看见亮红灯的小盒子就捡起来。二十米内按响，够它疼五秒。'] };
   }
   private get gateNote(): Note { return { title: '贴在闸门边的纸', body: this.diff === 'hard' ? ['没电，它就不升。', '楼顶要三个数。顺序我忘了，你慢慢试。每错一次，铃都会响。'] : ['没电，它就不升。', '楼顶的呼叫台有三个格子，红、黄、蓝。'] }; }
   private get ropeNote(): Note { return { title: '缆车须知', body: [`号码对了，警报会响${this.diff === 'hard' ? '三十二' : '四十'}秒，整栋楼都听得见。`, '车靠站就上去。', '抓稳。'] }; }
@@ -232,6 +370,13 @@ export class Story {
       for (let k = 0; k < 7; k++) { const x = -w + 0.04 + ((k * 61) % 40) / 100, l = 0.05 + ((k * 17) % 9) * 0.02; if (Math.abs(x) < w) s.box(x, x + 0.006, -h - l, -h + 0.01, 0, 0.0012, ink); } // runs
       const o = this.mesh(s, DIGIT(this.plan!.balloons[i])); o.rotation.y = Math.PI; this.digits.push(o); this.digitMats.push(o.material);
     });
+  }
+  /** debug helper: install all 3 fuses, open the 8th-floor iron gate and remove its collider */
+  openGateCheat() {
+    this.fuses = 0; this.installed = 3; this.gateTarget = 1; this.gateOpen = 1;
+    this.dropGate?.(); this.dropGate = null;
+    this.syncPanel();
+    this.hooks.changed();
   }
   private syncPanel() { this.panelStates.forEach((m, i) => (m.visible = i === this.installed)); }
 
@@ -292,7 +437,7 @@ export class Story {
     if (d.length !== 3 || d.some((v, i) => v !== code[i])) { this.hooks.sound('wrong'); this.lineT = this.diff === 'hard' ? 4.5 : 2; this.hooks.wrongCode(CONSOLE.clone()); const m = this.monster(); if (m?.alive && !m.lure) m.lure = V(CONSOLE.x, ROOF_Y, CONSOLE.z - 1.3); return false; }
     this.called = true; this.timer = this.wait; this.hooks.sound('right'); this.hooks.message('警报响了。它一定也听见了。', true);
     this.checkpoint = { p: V(CONSOLE.x, ROOF_Y, CONSOLE.z - 0.8), yaw: Math.PI, start: false };
-    const m = this.monster(); if (m?.alive) m.lure = V(DOCK_X, ROOF_Y, -3.6);
+    const m = this.monster(); if (m?.alive) m.summon(V(DOCK_X, ROOF_Y, -3.6));
     this.cabin.visible = true; this.hooks.changed();
     return true;
   }
@@ -310,8 +455,11 @@ export class Story {
     this.T += dt; this.shoveT -= dt; this.elapsed += this.leaving ? 0 : dt;
     const want = this.mode === 'free' || this.installed >= 3 ? 1 : 0.58; this.power += (want - this.power) * Math.min(1, dt * 0.9); this.uniforms.uPower.value = this.power;
     if (this.gateOpen < this.gateTarget) { if (this.gateOpen === 0) this.hooks.sound('gate', this.gate.position); this.gateOpen = Math.min(1, this.gateOpen + dt * 0.4); }
-    this.gate.position.y = rowY(PLACES.gateRow) + this.gateOpen * 2.33; this.gate.visible = this.gateOpen < 0.999; this.gate.scale.y = Math.max(0.02, 1 - this.gateOpen * 0.985);
-    this.gateLamp.uniforms.uEmissive.value.set(this.gateTarget ? 0.1 : 5, this.gateTarget ? 4 : 0.2, this.gateTarget ? 0.6 : 0.1);
+    this.gate.position.y = rowY(PLACES.gateRow) + this.gateOpen * 2.28; this.gate.visible = this.gateOpen < 0.999; this.gate.scale.y = Math.max(0.02, 1 - this.gateOpen * 0.985);
+    const gateDone = this.gateOpen >= 0.999;
+    this.gateLampMesh.visible = !gateDone;
+    if (gateDone) this.gateLamp.uniforms.uEmissive.value.set(0, 0, 0);
+    else this.gateLamp.uniforms.uEmissive.value.set(this.gateTarget ? 0.1 : 5, this.gateTarget ? 4 : 0.2, this.gateTarget ? 0.6 : 0.1);
     const bl = Math.sin(this.T * (this.called ? 9 : 2.4)) > 0.2 ? 9 : 0.4; this.consoleLamp.uniforms.uEmissive.value.set(this.arrived ? 0.4 : bl, this.arrived ? 6 : 0.04, this.arrived ? 1 : 0.02);
     this.lineT -= dt; this.exam.update(dt);
     if (this.kick) { const q = this.kick; q.t += dt; if (!q.hit && q.t > 0.25) { q.hit = true; this.impact(q.d); } if (q.t > 0.7) this.kick = null; }

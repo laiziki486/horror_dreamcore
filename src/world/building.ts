@@ -18,7 +18,7 @@ export function geometryFrom(patches: Patch[], rects: (LmRect | null)[] | null, 
   const index = new Uint32Array(n * 6);
   idx.forEach((pi, k) => {
     const p = patches[pi];
-    const r = rects ? rects[pi] : null;
+    const r = rects ? (rects[pi] ?? (p.copyLm !== undefined ? rects[p.copyLm] : null)) : null;
     const nx = p.u[1] * p.v[2] - p.u[2] * p.v[1], ny = p.u[2] * p.v[0] - p.u[0] * p.v[2], nz = p.u[0] * p.v[1] - p.u[1] * p.v[0];
     const L = Math.hypot(nx, ny, nz);
     for (let c = 0; c < 4; c++) {
@@ -289,7 +289,12 @@ export class Building {
         const sameFloor = inside && Math.abs(r - row) <= (b.kind === 'core' ? 2 : 0) && Math.abs(dx) < 90;
         const t = d2 < R2 || sameFloor ? this.near[ci.mod] : this.far[ci.mod];
         if (t.n >= t.mesh.instanceMatrix.count) continue;
-        t.push(b.ox, y, 0, false, [ci.mod, ci.light, ci.flicker, ci.seed], [ci.tint, r - ROW_MIN + 1, 0, 0]);
+        // For stairwell cores, pass neighbour storeys' light intensities in vB.z / vB.w so light flows
+        // continuously across storey boundaries in the open vertical shaft (zero black horizontal seam).
+        const nL = (rb: number) => { const n = cellInfo(b.id, rb); return n.flicker > 0 ? n.light * 0.72 : n.light; };
+        const belowL = b.kind === 'core' && r > ROW_MIN ? nL(r - 1) : 0;
+        const aboveL = b.kind === 'core' && r < ROW_MAX ? nL(r + 1) : 0;
+        t.push(b.ox, y, 0, false, [ci.mod, ci.light, ci.flicker, ci.seed], [ci.tint, r - ROW_MIN + 1, belowL, aboveL]);
         if (b.kind !== 'cell') continue;
         // the mirrored rooms: real ones around the viewer, the whole facade only when it can be seen
         const bz = cam.z + DEPTH - 2.5, b2 = dx * dx + dy * dy + bz * bz;

@@ -88,7 +88,7 @@ void main(){
     vec3 L = skyRad(p.y);
     float df = abs(p.z);
     L += WINDOW_TINT * facadeFill(p.y, df) * 0.0105 * exp(-df * 0.012) * step(0.0, p.z);
-    L = mix(L, vec3(0.020, 0.026, 0.021), inside);
+    L = mix(L, vec3(0.020, 0.026, 0.021) * (1.0 - clamp(uBlackout, 0.0, 1.0) * 0.98), inside);
     if (uFlash > 0.01) { float c = max(dot(dir, uFlashDir), 0.0); L += vec3(1.0, 0.95, 0.85) * uFlash * pow(c, 70.0) * 0.30 / (1.0 + t * t * 0.30); }
     float a = 1.0 - exp(-sg * dt);
     S += T * a * L; T *= 1.0 - a; t0 = t1;
@@ -209,7 +209,7 @@ export class Pipeline {
     const mk = (f: string, u: Record<string, THREE.IUniform>) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: f, uniforms: u, depthTest: false, depthWrite: false });
     this.m.ao = mk(AO, { ...depthU, uRes: { value: new THREE.Vector2() }, uProjScale: { value: 1 } });
     this.m.aob = mk(AO_BLUR, { ...depthU, tAO: { value: null }, uPx: { value: new THREE.Vector2() } });
-    this.m.fog = mk(FOG, { ...depthU, uSteps: { value: 24 }, uNoise: shared.uNoise, uTime: shared.uTime, uLampPos: shared.uLampPos, uLampDir: shared.uLampDir, uLampCol: shared.uLampCol, uFlash: shared.uFlash, uFlashDir: shared.uFlashDir, uCabPos: shared.uCabPos, uCabCol: shared.uCabCol, uDawn: shared.uDawn, uClear: shared.uClear, uBeam: shared.uBeam, uLitTop: shared.uLitTop });
+    this.m.fog = mk(FOG, { ...depthU, uSteps: { value: 24 }, uNoise: shared.uNoise, uTime: shared.uTime, uLampPos: shared.uLampPos, uLampDir: shared.uLampDir, uLampCol: shared.uLampCol, uFlash: shared.uFlash, uFlashDir: shared.uFlashDir, uCabPos: shared.uCabPos, uCabCol: shared.uCabCol, uDawn: shared.uDawn, uClear: shared.uClear, uBeam: shared.uBeam, uLitTop: shared.uLitTop, uBlackout: shared.uBlackout });
     this.m.comp = mk(COMP, { ...depthU, tScene: { value: null }, tAO: { value: null }, tFog: { value: null }, uHalfPx: { value: new THREE.Vector2() }, uAO: { value: 1 }, uDream: { value: 0 } });
     this.m.down = mk(DOWN, { tSrc: { value: null }, uPx: { value: new THREE.Vector2() }, uFirst: { value: 0 } });
     this.m.up = mk(UP, { tSrc: { value: null }, tBase: { value: null }, uPx: { value: new THREE.Vector2() }, uMix: { value: 0.6 } });

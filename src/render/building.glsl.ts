@@ -1,5 +1,5 @@
 import { GLSL_ATMOS, GLSL_CONST, GLSL_LIGHT, GLSL_NOISE, GLSL_PLANAR, GLSL_POWER } from './common.glsl';
-import { MODULES } from '../world/modules';
+import { MOD, MODULES } from '../world/modules';
 
 /** Shader for every instanced building module: exterior skin, rooms, corridors and stairs. */
 export const buildingVert = /* glsl */ `
@@ -50,6 +50,23 @@ in vec3 vT; in vec3 vTN;
 #define TNL NL
 uniform float uTwin; uniform vec4 uSpill[12]; uniform vec4 uSpillB[12]; uniform int uSpillN;
 #endif
+
+// soft analytic irradiance for stairwell fluorescent tubes (zero lightmap seams or hard shadow edges)
+float stairTubeE(vec3 P, vec3 N, vec3 A, vec3 B){
+  vec3 e = B - A; float l = length(e), s = 0.0;
+  vec3 ax = l > 1e-4 ? e / l : vec3(0.0, 0.0, 1.0);
+  for (int i = 0; i < 6; i++) {
+    vec3 d = A + e * ((float(i) + 0.5) / 6.0) - P;
+    float r2 = dot(d, d) + 0.42;
+    vec3 L = d * inversesqrt(r2);
+    float nl = clamp((dot(N, L) + 0.55) / 1.55, 0.0, 1.0);
+    float la = dot(L, ax);
+    float cyl = sqrt(max(0.18, 1.0 - la * la));
+    s += nl * cyl / r2;
+  }
+  float raw = s * l / 6.0;
+  return raw / (1.0 + raw * 0.45);
+}
 
 // specular reflection of a bare tube (closest point on the segment to the reflected ray)
 float tubeSpec(vec3 P, vec3 N, vec3 V, vec3 A, vec3 B, float rough, float f0){
@@ -105,9 +122,9 @@ void main(){
   }
   #endif
 
-  if (mat == 6) { outColor = vec4(vec3(0.84, 1.0, 0.88) * gl * (22.0 * roomI + 0.05), 1.0); return; }
+  if (mat == 6) { outColor = vec4(vec3(0.84, 1.0, 0.88) * gl * (22.0 * roomI + 0.05 * (1.0 - uBlackout)), 1.0); return; }
   float corrI = corridorPower(vW.x, storey) * step(vW.y - vL.y, uLitTop);
-  if (mat == 7) { outColor = vec4(vec3(0.86, 1.0, 0.86) * (15.0 * corrI + 0.04), 1.0); return; }
+  if (mat == 7) { outColor = vec4(vec3(0.86, 1.0, 0.86) * (15.0 * corrI + 0.04 * (1.0 - uBlackout)), 1.0); return; }
 
   vec2 uv; vec3 T, B; planar(vW, N, uv, T, B);
 
@@ -154,7 +171,7 @@ void main(){
     else alb *= 0.9;
     if (vL.z < -0.012 && vL.z > -0.2 && layer < 9.5) ao *= 0.42;
     vec3 Nn = bend(N, T, B, nr.xy * 2.0 - 1.0, 0.85);
-    vec3 amb = (outdoorAmbient(vW, Nn) + WINDOW_TINT * 0.0030 * smoothstep(-26.0, -8.0, vW.y)) * ao;
+    vec3 amb = (outdoorAmbient(vW, Nn) + WINDOW_TINT * 0.0030 * smoothstep(-26.0, -8.0, vW.y) * (1.0 - uBlackout)) * ao;
     // grazing skylight picks out relief
     amb *= 1.0 + 0.55 * dot(Nn - N, vec3(0.35, 0.9, 0.1));
     vec3 c = alb * tint * amb * 6.2;
@@ -173,10 +190,21 @@ void main(){
   vec4 lm = texture(uLightmap, vec3(vLm, layer)); lm *= lm;
   float dD = lm.r * 4.0, dI = lm.g * 2.0, dC = lm.b * 3.0, aoB = lm.a;
   // measured seam ratios of the baked corridor segments (piers are further from the next tube)
-  dC *= layer > 9.5 ? 1.0 : layer > 8.5 ? 1.57 : layer > 7.5 ? 1.385 : layer > 5.5 ? 0.935 : 1.0;
+  dC *= layer > 9.5 ? 1.0 : layer > 8.5 ? 1.57 : layer > 7.5 ? 1.385 : layer > 5.5 ? 0.97 : 1.0;
   #endif
-  vec2 so = vec2(seed * 37.3, fract(seed * 91.7) * 23.1);
-  vec2 luv; { vec3 T2, B2; planar(TL, TNL, luv, T2, B2); }
+  bool isCoreMod = abs(layer - ${MOD.CORE.toFixed(1)}) < 0.5 || abs(layer - ${MOD.CORET.toFixed(1)}) < 0.5;
+  // On corridor walls/ceilings/pipes (not doors or plates), use world-continuous horizontal coordinates
+  // and shared seed/tint so stains, rust, plaster, and wall hue never jump abruptly at bay seams.
+  // On stairwell cores, also use world-continuous Y so textures never jump at y = 3.00 storey seams.
+  bool isCorrTex = vL.z < -2.93 && layer < 9.5 && mat != 4 && mat != 12;
+  bool isShaftTex = isCoreMod && vL.z > -2.93 && mat != 4 && mat != 12;
+  #ifdef LEAF
+  isCorrTex = false;
+  isShaftTex = false;
+  #endif
+  bool contTex = isCorrTex || isShaftTex;
+  vec2 so = contTex ? vec2(0.0) : vec2(seed * 37.3, fract(seed * 91.7) * 23.1);
+  vec2 luv; { vec3 T2, B2; planar(isShaftTex ? vW : isCorrTex ? vec3(vW.x, TL.y, vW.z) : TL, TNL, luv, T2, B2); }
   vec2 su = luv + so;
   float fw = max(fwidth(luv.x), fwidth(luv.y));
 
@@ -188,11 +216,11 @@ void main(){
     vec3 n = texture(tPaintN, su / 2.1).rgb;
     float d = lum(t) / 0.215;
     alb = (mat == 2 ? vec3(0.75, 0.80, 0.735) : mat == 9 ? vec3(0.60, 0.655, 0.585) : vec3(0.665, 0.745, 0.655)) * mix(1.0, d, 0.42);
-    alb = mix(alb, alb * vec3(1.05, 0.99, 0.90), vB.x * 0.5);
+    alb = mix(alb, alb * vec3(1.05, 0.99, 0.90), (contTex ? 0.25 : vB.x) * 0.5);
     nm = n.xy * 2.0 - 1.0; rough = 0.62 + 0.25 * n.b; nk = 0.7;
     float f1 = fbm2f(su * 0.9), f2 = fbm2f(su * 2.7 + 31.0);
     // damp stains creeping from ceiling and corners
-    float damp = smoothstep(0.58, 0.86, f1 + 0.20 * grime + 0.10 * vB.x);
+    float damp = smoothstep(0.58, 0.86, f1 + 0.20 * grime + 0.10 * (contTex ? 0.25 : vB.x));
     alb *= mix(vec3(1.0), vec3(0.80, 0.80, 0.69), damp * 0.75);
     if (mat == 2) {
       float r = fbm2f(su * 0.55 + 8.0); float ring = smoothstep(0.60, 0.66, r) * (1.0 - smoothstep(0.66, 0.73, r));
@@ -200,7 +228,7 @@ void main(){
     }
     // peeling paint exposes screed
     float pe = fbm2f(su * 1.35 + 77.0) + 0.16 * (f2 - 0.5) + 0.10 * grime;
-    float pq = fract(seed * 13.7); float th = 0.93 - 0.20 * pq * pq * pq;
+    float pq = contTex ? 0.45 : fract(seed * 13.7); float th = 0.93 - 0.20 * pq * pq * pq;
     float peel = smoothstep(th, th + 0.012, pe) * (mat == 9 ? 0.6 : 1.0);
     vec3 sc = texture(tScreedD, su / 1.4).rgb;
     alb = mix(alb, vec3(lum(sc)) * vec3(2.3, 2.3, 2.1), peel);
@@ -303,38 +331,82 @@ void main(){
   vec3 Nn = bend(N, T, B, nm, nk);
 
   // light colours: slightly green phosphor
-  vec3 cR = vec3(0.855, 1.0, 0.875) * gl * 8.6 * roomI;
+  vec3 cBase = vec3(0.855, 1.0, 0.875) * gl * 8.6;
+  vec3 cR = cBase * roomI;
   vec3 cC = vec3(0.90, 1.0, 0.86) * 4.2 * corrI;
   vec3 bounce = vec3(0.90, 1.0, 0.88);
   // recover directionality of the baked direct term for the normal map
+  // Fade baked room irradiance (dD, dI) out inside the corridor (vL.z <= -2.99) because C, CORE, and CORET
+  // carry baked room bleed onto their corridor floor/walls/ceiling while A/B/D/T/E do not (sharp bay seams).
+  // Real-time doorway spill (uSpill) handles open-door corridor light continuously across bay seams.
+  float corrRoomFade = layer < 9.5 ? smoothstep(-3.00, -2.85, vL.z) : 1.0;
+  // Smoothly confine stairwell analytic lighting strictly inside CORE/CORET (vL.z > -2.95), NEVER onto the corridor.
+  float stairMask = isCoreMod ? smoothstep(-2.95, -2.84, vL.z) : 0.0;
+  float dDe = dD * corrRoomFade;
+  float dIe = dI * corrRoomFade;
+  float dCe = dC * mix(1.0, 1.0 - smoothstep(-2.85, -0.7, vL.z), stairMask);
   vec3 Lc = normalize(mix(uTubeA[int(layer)], uTubeB[int(layer)], 0.5) - vL);
   float nl0 = max(dot(NL, Lc), 0.12), nl1 = max(dot(NnL, Lc), 0.0);
   float dirMod = clamp(mix(1.0, nl1 / nl0, 0.75), 0.4, 1.7);
-  vec3 E = cR * (dD * dirMod + dI * bounce) + cC * dC;
+  // softly compress extreme near-tube hotspots so adjacent walls don't clip to a hard white rectangle
+  float dDs = dDe / (1.0 + dDe * 0.10);
+  // Sum the stairwell's own fluorescent tube PLUS the tubes one floor below and one floor above
+  // (passed in vB.z / vB.w by building.ts) so light flows seamlessly across y = 3.00 storey seams
+  // even when one storey's tube is dead or flickering.
+  float stairOwnE = 0.0, stairE = 0.0;
+  vec3 stairLight = vec3(0.0);
+  if (stairMask > 0.001) {
+    float stairFh = abs(layer - ${MOD.CORET.toFixed(1)}) < 0.5 ? 3.72 : 3.0;
+    vec3 tA = uTubeA[int(layer)], tB = uTubeB[int(layer)], tOff = vec3(0.0, 3.0, 0.0);
+    float iBelow = level(vB.z) * step(vW.y - vL.y - 3.0, uLitTop);
+    float iAbove = level(vB.w) * step(vW.y - vL.y + 3.0, uLitTop);
+    #ifdef LEAF
+    iBelow = 0.0; iAbove = 0.0;
+    #endif
+    stairOwnE = stairTubeE(vL, NnL, tA, tB) * (1.0 - smoothstep(1.8, 3.0, abs(vL.y - tA.y)));
+    float eBelow = iBelow > 0.001 ? stairTubeE(vL, NnL, tA - tOff, tB - tOff) * iBelow * (1.0 - smoothstep(1.8, 3.0, abs(vL.y - (tA.y - 3.0)))) : 0.0;
+    float eAbove = iAbove > 0.001 ? stairTubeE(vL, NnL, tA + tOff, tB + tOff) * iAbove * (1.0 - smoothstep(1.8, 3.0, abs(vL.y - (tA.y + 3.0)))) : 0.0;
+    stairE = (stairOwnE * roomI + eBelow + eAbove) * 1.05 * mix(0.58, 1.0, aoB);
+    float ty = clamp(vL.y / stairFh, 0.0, 1.0);
+    float wB = 0.5 * (1.0 - ty) * (1.0 - ty);
+    float wA = 0.5 * ty * ty;
+    float bounceI = iBelow * wB + roomI * (1.0 - wB - wA) + iAbove * wA;
+    stairLight = cBase * (stairE + 0.18 * (0.72 + 0.28 * NnL.y) * bounceI * mix(0.50, 1.0, aoB));
+  }
+  vec3 roomLight = mix(cR * (dDs * dirMod + dIe * bounce), stairLight, stairMask);
+  vec3 E = roomLight + cC * dCe;
   #ifndef LEAF
-  // light falling out of opened doors into the corridor
+  // light falling out of opened doors into the corridor (same storey only, smooth fade at doorway seam to prevent floor flicker)
   if (vL.z < -2.93 && layer < 9.5) {
     for (int i = 0; i < uSpillN; i++) {
       vec4 sp = uSpill[i];
-      if (abs(sp.y - vW.y) > 3.0 || abs(sp.x - vW.x) > 11.0) continue;
-      float f = doorway(vW + N * 0.004, N, sp.x, sp.y, sp.z);
-      E += vec3(0.86, 1.0, 0.875) * gel(uSpillB[i].z * 10.0) * sp.w * flick(uTime, uSpillB[i].x, uSpillB[i].y) * (f * 1.55 + 0.018 * exp(-abs(sp.x - vW.x) * 0.55)) * mix(0.7, 1.0, aoB);
+      if (vW.y < sp.y - 0.15 || vW.y > sp.y + 2.75 || abs(sp.x - vW.x) > 11.0) continue;
+      float seamFade = abs(NL.y) > 0.5 ? smoothstep(0.0, 0.09, abs(vW.z - sp.z)) : 1.0;
+      float f = doorway(vW + N * 0.025, N, sp.x, sp.y, sp.z) * seamFade;
+      float fl = clamp(flick(uTime, uSpillB[i].x, uSpillB[i].y), 0.0, 1.05);
+      E += vec3(0.86, 1.0, 0.875) * gel(uSpillB[i].z * 10.0) * sp.w * fl * (f * 1.55 + 0.018 * exp(-abs(sp.x - vW.x) * 0.55) * seamFade) * mix(0.7, 1.0, aoB);
     }
   }
   #endif
   E += outdoorAmbient(vW, Nn) * aoB * (vW.z > -0.45 || vW.z < BLD_Z + 0.45 ? 0.7 : 0.05);
-  E += vec3(0.0011, 0.0013, 0.0012);
+  E += vec3(0.0011, 0.0013, 0.0012) * (1.0 - uBlackout);
   vec3 col = alb * E;
 
-  // glossy highlights
+  // glossy highlights (smoothly gated & soft-capped so glossy terrazzo never flares into a hard white blotch)
   vec3 VL = normalize(vCamL - vL);
-  if (dD > 0.002) col += cR * tubeSpec(vL, NnL, VL, uTubeA[int(layer)], uTubeB[int(layer)], rough, f0) * smoothstep(0.0, 0.05, dD);
-  if (dC > 0.004 && layer < 7.5) {
+  float specGate = mix(dDe, stairOwnE * roomI, stairMask);
+  if (specGate > 0.002) {
+    float ts = tubeSpec(vL, NnL, VL, uTubeA[int(layer)], uTubeB[int(layer)], rough, f0);
+    ts = ts / (1.0 + ts * mix(0.7, 2.2, stairMask));
+    col += cR * ts * smoothstep(0.06, 0.55, specGate) * mix(0.28, 1.0, aoB);
+  }
+  if (dCe > 0.004 && layer < 7.5) {
     float cx = layer < 5.5 ? 0.055 : 1.225;
     vec3 a = vec3(cx, 2.278, -3.94), b = vec3(cx + 1.2, 2.278, -3.94);
     float s = tubeSpec(vL, NnL, VL, a, b, rough, f0);
     if (rough < 0.5 && vL.z < -2.9) { vec3 o = vec3(4.05, 0.0, 0.0); s += tubeSpec(vL, NnL, VL, a + o, b + o, rough, f0) + tubeSpec(vL, NnL, VL, a - o, b - o, rough, f0); }
-    col += cC * s * smoothstep(0.0, 0.05, dC);
+    s = s / (1.0 + s * 0.7);
+    col += cC * s * smoothstep(0.05, 0.45, dCe) * mix(0.3, 1.0, aoB);
   }
   col += flashlight(vW, Nn, V, alb, rough, f0) * mix(1.0, aoB, 0.5);
   outColor = vec4(col, 1.0);
