@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Songti SC", "STSong", "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif;
+}
+
+html, body, #root { height: 100%; background: #000; overscroll-behavior: none; }
+
+.range { appearance: none; height: 2px; width: 100%; background: #5d6a60; outline-offset: 8px; }
+.range::-webkit-slider-thumb { appearance: none; height: 16px; width: 16px; border-radius: 9999px; background: #cfe6d2; cursor: pointer; }
+.range::-moz-range-thumb { height: 16px; width: 16px; border: 0; border-radius: 9999px; background: #cfe6d2; cursor: pointer; }
+
+@media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; } }
